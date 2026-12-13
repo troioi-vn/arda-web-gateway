@@ -14,8 +14,17 @@ paths:
       description: >
         Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and
         terminal output payloads using schemas under `components.schemas`.
+        On public HTTPS deployments, GET / issues a Secure, HttpOnly, SameSite=Lax
+        __Host-arda session cookie. The terminal, session and command endpoints use that
+        cookie to select an isolated browser session. Upgrades and POSTs require the
+        configured Origin. Keep the socket open to use the session endpoints. The last
+        tab may rejoin within 90 seconds. State and suggestion endpoints are local only.
         First message is `session.status` with recent output in text. Later status events update metadata only.
       responses:
+        "403":
+          description: Public origin or cookie check failed
+        "503":
+          description: All browser sessions in use
         "101":
           description: Switching Protocols (WebSocket upgrade successful)
         "400":

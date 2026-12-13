@@ -11,6 +11,7 @@ import (
 const defaultShutdownTimeout = 10 * time.Second
 
 type Config struct {
+	PublicOrigin       string
 	MUDHost            string
 	MUDPort            int
 	StaticDir          string
@@ -32,6 +33,7 @@ type Config struct {
 
 func Load() Config {
 	return Config{
+		PublicOrigin:       os.Getenv("APP_PUBLIC_ORIGIN"),
 		MUDHost:            getenv("MUD_HOST", "86.110.194.3"),
 		MUDPort:            getenvInt("MUD_PORT", 7000),
 		StaticDir:          os.Getenv("APP_STATIC_DIR"),

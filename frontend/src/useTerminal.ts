@@ -21,6 +21,8 @@ export function useTerminal() {
     let socket: WebSocket;
     let timer: number;
     let stopped = false;
+    let retry = 1500;
+    const unavailable = "Нет связи со шлюзом. Проверь, разрешены ли cookie, или попробуй позже.";
 
     function subscribe() {
       const protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -29,7 +31,9 @@ export function useTerminal() {
       socket.onclose = () => {
         if (stopped) return;
         setReady(false);
-        timer = window.setTimeout(subscribe, 1500);
+        if (retry >= 6000) setError(unavailable);
+        timer = window.setTimeout(subscribe, retry);
+        retry = Math.min(15000, retry * 2);
       };
       socket.onmessage = ({ data }) => {
         if (stopped) return;
@@ -46,6 +50,8 @@ export function useTerminal() {
           event.event === "session.connected" ||
           event.event === "session.disconnected"
         ) {
+          retry = 1500;
+          if (initial) setError((old) => (old === unavailable ? "" : old));
           setReady(true);
           setConnected(event.connected);
           setSession(event.session_id);

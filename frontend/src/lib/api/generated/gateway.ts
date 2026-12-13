@@ -33,7 +33,7 @@ export type HTTPStatusCode5xx = 500 | 501 | 502 | 503 | 504 | 505 | 507 | 511;
 export type HTTPStatusCodes = HTTPStatusCode1xx | HTTPStatusCode2xx | HTTPStatusCode3xx | HTTPStatusCode4xx | HTTPStatusCode5xx;
 
 /**
- * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. First message is `session.status` with recent output in text. Later status events update metadata only.
+ * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. On public HTTPS deployments, GET / issues a Secure, HttpOnly, SameSite=Lax __Host-arda session cookie. The terminal, session and command endpoints use that cookie to select an isolated browser session. Upgrades and POSTs require the configured Origin. Keep the socket open to use the session endpoints. The last tab may rejoin within 90 seconds. State and suggestion endpoints are local only. First message is `session.status` with recent output in text. Later status events update metadata only.
 
  * @summary Upgrade to terminal WebSocket stream
  */
@@ -47,13 +47,23 @@ export type getTerminalWebsocketResponse400 = {
   status: 400
 }
 
+export type getTerminalWebsocketResponse403 = {
+  data: void
+  status: 403
+}
+
+export type getTerminalWebsocketResponse503 = {
+  data: void
+  status: 503
+}
+
 export type getTerminalWebsocketResponseDefault = {
   data: ErrorEnvelopeResponse
-  status: Exclude<HTTPStatusCodes, 101 | 400>
+  status: Exclude<HTTPStatusCodes, 101 | 400 | 403 | 503>
 }
 
 ;
-export type getTerminalWebsocketResponseError = (getTerminalWebsocketResponse101 | getTerminalWebsocketResponse400 | getTerminalWebsocketResponseDefault) & {
+export type getTerminalWebsocketResponseError = (getTerminalWebsocketResponse101 | getTerminalWebsocketResponse400 | getTerminalWebsocketResponse403 | getTerminalWebsocketResponse503 | getTerminalWebsocketResponseDefault) & {
   headers: Headers;
 };
 

@@ -46,21 +46,21 @@ type suggestionProvider interface {
 }
 
 func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
-	queueInterval := cfg.QueueSendInterval
-	if queueInterval <= 0 {
-		queueInterval = 500 * time.Millisecond
+	if cfg.QueueSendInterval <= 0 {
+		cfg.QueueSendInterval = 500 * time.Millisecond
 	}
-
-	queueMaxDepth := cfg.QueueMaxDepth
-	if queueMaxDepth <= 0 {
-		queueMaxDepth = 20
+	if cfg.QueueMaxDepth <= 0 {
+		cfg.QueueMaxDepth = 20
+	}
+	if cfg.PublicOrigin != "" {
+		return newPublicRouter(cfg, logger, 90*time.Second)
 	}
 
 	metrics := gateway.NewMetrics()
 	stateService := state.NewService(cfg.SQLitePath, logger)
 	suggestionClient := suggestions.NewOpenRouterClient(cfg.OpenRouterBaseURL, cfg.OpenRouterModel, cfg.OpenRouterAPIKey, cfg.OpenRouterTimeout)
 	suggestionService := suggestions.NewService(logger, suggestionClient, stateService, cfg.SuggestDebounce, cfg.SuggestRecentLines)
-	manager := gateway.NewManager(queueInterval, queueMaxDepth, logger, metrics, nil, func(sessionID, text string) {
+	manager := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID, text string) {
 		if err := stateService.Ingest(sessionID, text); err != nil {
 			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
 		}

@@ -1,9 +1,10 @@
-# Arda local prototype
+# Arda prototype
 
 | Goal | Outcome |
 | --- | --- |
 | Browser play | Connect to Arda, select Windows-1251, log in manually, read ANSI output and send paced commands. A tab can rejoin the existing session. |
-| Shared MCP session | An agent can inspect the same game, take an explicit turn, and read its outcome. The player can see agent commands and disconnect at any time. |
+| Public HTTPS | A separate session per browser profile. A brief outage preserves the character connection for 90 seconds. |
+| Local shared MCP session | An agent can inspect the same game, take an explicit turn, and read its outcome. The player can see agent commands and disconnect at any time. |
 
 ## TODO
 
@@ -21,5 +22,5 @@ observed output differs from the [acceptance checks](../plan.md). Verify the
 browser and MCP agree after a reconnect.
 
 Autopilot is out of scope. Reconsider it only after hands-on MCP testing and
-an explicit scope decision. Deployment, multiple users, macros, trigger runners,
+an explicit scope decision. Macros, trigger runners,
 background model calls and map generation have no scheduled milestone.

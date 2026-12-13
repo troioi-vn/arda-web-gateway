@@ -1,11 +1,11 @@
 # Runtime decisions and acceptance checks
 
-This is the implementation baseline for the [local prototype](docs/roadmap.md).
+This is the implementation baseline for the [prototype](docs/roadmap.md).
 See the [README](README.md) for setup and MCP arguments.
 
 ## Browser play
 
-- One active Telnet socket per gateway. Every connection gets a fresh ID, decoder,
+- One active Telnet socket per session manager. Every connection gets a fresh ID, decoder,
   filter, queue and output buffer. Reject duplicate connections before dialing.
   Subscribing to WebSocket sends status and recent output before live events.
   A slow tab is disconnected and may resubscribe. Never redial the game automatically.
@@ -34,6 +34,18 @@ a character. Use a local simulated MUD for credentials, ANSI colors, blank input
 a ten-command burst, overflow, session loss and no replay. Check that refreshing
 a tab restores output without a second connection. Inspect request IDs and queue
 metrics for error paths.
+
+## Public browser sessions
+
+The HTTPS origin selects a separate router. A random host-only cookie selects
+a manager, never a client-supplied character ID. Only a terminal socket creates
+a manager. Require the configured Origin for upgrades and POSTs. Retain a
+disconnected browser for 90 seconds for refreshes, then close its upstream
+and discard pending input. Use a single process with no persistent state.
+
+**Acceptance.** Two simultaneous browsers must exchange commands with separate
+simulated upstream sockets. Rejoin by cookie, reject stale IDs and foreign
+origins, expire just the closed browser and verify local-only routes are absent.
 
 ## Shared MCP session
 

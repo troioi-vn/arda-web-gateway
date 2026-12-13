@@ -1,8 +1,8 @@
 # Arda Web Gateway
 
-Play the Russian text MUD Arda from a local browser. The Go gateway owns one Telnet
-connection. Browser tabs and an optional MCP client share the character, output and
-command queue. The gateway never starts a game session on its own.
+Play the Russian text MUD Arda in a browser. In local mode all tabs and an
+optional MCP client share one character. In [public mode](#public-https)
+each browser profile gets a separate connection, output and command queue. The gateway never starts a game session on its own.
 
 ## Play
 
@@ -31,9 +31,33 @@ Log out in the game first, then use **Отключиться** to close the shar
 Ctrl+C stops the local gateway.
 
 **Privacy.** The connection to Arda uses plaintext Telnet. Use a unique game password.
-The gateway is for a single trusted local machine. Other local processes can read
-output and send commands. Never expose the port through a tunnel or public proxy.
+The default mode is for one trusted machine. Other local processes can read
+output and send commands. Never expose local mode through a tunnel or public proxy.
 The server may include player chat or other private information in its output.
+
+## Public HTTPS
+
+Set `APP_PUBLIC_ORIGIN` to the exact HTTPS origin (no trailing slash) and
+`APP_STATIC_DIR` to the built UI. Bind to loopback behind a TLS proxy that
+preserves Host, Origin, cookies and WebSocket upgrades. Use one gateway process.
+It serves the terminal, session controls and health only. MCP, SQLite, metrics
+and model calls are disabled. Visitors connect to the configured MUD only.
+
+A Secure, HttpOnly cookie identifies the browser. Tabs in the same profile
+share control. Use separate profiles on a shared computer. The gateway allows
+64 simultaneous browser sessions with up to eight tabs each. After the last
+socket closes you have 90 seconds to rejoin. Closing the game connection
+explicitly is immediate. Restarting the service loses all sessions.
+HTTPS protects the browser hop. The gateway can see passwords and sends them
+over plaintext Telnet to Arda. Use a dedicated password.
+
+For an x86-64 Linux host with systemd, NGINX, passwordless sudo and a Certbot
+webroot certificate already installed, run `scripts/apply.sh SSH_TARGET DOMAIN`
+from a clean checkout. This tests and builds locally, deploys to
+`/opt/arda-web-gateway`, installs the [service](deploy/arda-web-gateway.service)
+and [vhost](deploy/nginx.conf), and checks the deployed commit over HTTPS.
+Reserve loopback port 8787 and the domain's NGINX file for this service.
+Health checks identify the running build. They do not dial the game.
 
 ## Play with an MCP client
 
