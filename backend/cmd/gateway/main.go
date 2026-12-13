@@ -22,7 +22,7 @@ func main() {
 		Addr:         cfg.Address(),
 		Handler:      httpapi.NewRouter(cfg, logger),
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		WriteTimeout: 40 * time.Second, // MCP long polls may wait up to 30s.
 		IdleTimeout:  60 * time.Second,
 	}
 

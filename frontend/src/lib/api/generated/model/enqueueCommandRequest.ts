@@ -8,5 +8,13 @@
  */
 
 export interface EnqueueCommandRequest {
+  /**
+   * One Windows-1251 line without control characters. Empty sends Enter. A line containing only directions such as "с с в" queues one step per direction.
+   * @maxLength 512
+   */
   command: string;
+  /** Send as a single line even if it resembles a route. Always use for hidden input. */
+  literal?: boolean;
+  /** Reject if the active session has changed. */
+  session_id?: string;
 }

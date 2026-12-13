@@ -19,7 +19,9 @@ const (
 )
 
 type TelnetFilter struct {
-	state int
+	state        int
+	optionVerb   byte
+	PrivateInput bool
 }
 
 func (f *TelnetFilter) Filter(data []byte) []byte {
@@ -39,6 +41,7 @@ func (f *TelnetFilter) Filter(data []byte) []byte {
 		case telnetStateIAC:
 			switch b {
 			case telnetWILL, telnetWONT, telnetDO, telnetDONT:
+				f.optionVerb = b
 				f.state = telnetStateSkipOption
 			case telnetSB:
 				f.state = telnetStateSubnegotiation
@@ -46,9 +49,17 @@ func (f *TelnetFilter) Filter(data []byte) []byte {
 				out = append(out, b)
 				f.state = telnetStateData
 			default:
+				// Some SMAUG output has a raw CP1251 я (0xff) instead of IAC IAC.
+				// Keep both bytes if the second one cannot be a classic Telnet command or EOR.
+				if b < 239 {
+					out = append(out, telnetIAC, b)
+				}
 				f.state = telnetStateData
 			}
 		case telnetStateSkipOption:
+			if b == 1 && (f.optionVerb == telnetWILL || f.optionVerb == telnetWONT) {
+				f.PrivateInput = f.optionVerb == telnetWILL
+			}
 			f.state = telnetStateData
 		case telnetStateSubnegotiation:
 			if b == telnetIAC {

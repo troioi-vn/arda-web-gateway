@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func TestMetricsExposeLatencyAndDroppedBySession(t *testing.T) {
 	if !strings.Contains(metrics, "gateway_queue_send_failed_total") {
 		t.Fatalf("expected queue send failed counter metric")
 	}
-	if !strings.Contains(metrics, `gateway_queue_dropped_unsent_total{session_id="s-1"} 1`) {
+	if !regexp.MustCompile(`gateway_queue_dropped_unsent_total\{session_id="[^"]+"\} 1\n`).MatchString(metrics) {
 		t.Fatalf("expected dropped-unsent metric with session label, got: %s", metrics)
 	}
 }

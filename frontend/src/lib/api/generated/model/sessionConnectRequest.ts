@@ -7,8 +7,10 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * Send {} for the configured MUD. Explicit host and port must match the configured target.
+ */
 export interface SessionConnectRequest {
-  host: string;
-  port: number;
-  credential_alias?: string;
+  host?: string;
+  port?: number;
 }

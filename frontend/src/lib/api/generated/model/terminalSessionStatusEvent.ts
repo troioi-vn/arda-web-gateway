@@ -11,6 +11,10 @@ import type { TerminalSessionStatusEventEvent } from './terminalSessionStatusEve
 export interface TerminalSessionStatusEvent {
   event: TerminalSessionStatusEventEvent;
   session_id: string;
+  /** Recent output, only on subscription. */
+  text?: string;
+  /** Telnet server has requested hidden input. */
+  private_input?: boolean;
   connected: boolean;
   queue_depth: number;
   queue_max: number;

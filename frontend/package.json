@@ -4,14 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 5173",
+    "dev": "vite --config vite.config.ts",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 4173",
-    "test": "vitest run",
-    "lint": "eslint .",
-    "api:generate": "orval --config orval.config.ts"
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run --config vite.config.ts",
+    "api:generate": "orval --config orval.config.ts && sed -i 's/[[:space:]]*$//' src/lib/api/generated/gateway.ts"
   },
   "dependencies": {
+    "@fontsource/cormorant-garamond": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "lucide-react": "^1.91.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

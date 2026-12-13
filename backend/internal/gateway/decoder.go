@@ -7,7 +7,7 @@ import (
 	"golang.org/x/text/encoding/charmap"
 )
 
-type TextDecoder struct{}
+type TextDecoder struct{ previous rune }
 
 func NewTextDecoder() *TextDecoder {
 	return &TextDecoder{}
@@ -24,8 +24,17 @@ func (d *TextDecoder) Decode(input []byte) string {
 	}
 
 	text := string(decoded)
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return fixSmaugYaArtifact(text)
+	// Arda sends LF CR, including across TCP read boundaries.
+	text = strings.ReplaceAll(text, "\r", "")
+	if text == "" {
+		return ""
+	}
+	if isLowerCyrillic(d.previous) && strings.HasPrefix(text, "Я") {
+		text = "я" + text[len("Я"):]
+	}
+	text = fixSmaugYaArtifact(text)
+	d.previous, _ = utf8.DecodeLastRuneInString(text)
+	return text
 }
 
 func fixSmaugYaArtifact(text string) string {

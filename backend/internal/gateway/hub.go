@@ -1,116 +1,136 @@
 package gateway
 
 import (
-	"errors"
-	"io"
-	"log/slog"
-	"net"
-	"sync"
+	"context"
+	"strings"
 	"time"
 )
 
-type Hub struct {
-	mu      sync.RWMutex
-	logger  *slog.Logger
-	metrics *Metrics
-	clients map[*client]struct{}
-}
-
-type client struct {
-	conn net.Conn
-	send chan TerminalEvent
-}
-
-func NewHub(logger *slog.Logger, metrics *Metrics) *Hub {
-	return &Hub{
-		logger:  logger,
-		metrics: metrics,
-		clients: make(map[*client]struct{}),
+// The manager lock protects subscription, replay and live delivery together.
+// Only the manager sends to or closes a subscriber's channel.
+func (m *Manager) Subscribe() (<-chan TerminalEvent, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := make(chan TerminalEvent, 64)
+	m.clients[ch] = struct{}{}
+	m.metrics.IncWSConnections()
+	ch <- m.eventLocked("session.status", strings.Join(m.output.chunks, ""))
+	return ch, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.removeLocked(ch)
 	}
 }
 
-func (h *Hub) Add(conn net.Conn) *client {
-	c := &client{
-		conn: conn,
-		send: make(chan TerminalEvent, 32),
+func (m *Manager) removeLocked(ch chan TerminalEvent) {
+	if _, ok := m.clients[ch]; ok {
+		delete(m.clients, ch)
+		close(ch)
+		m.metrics.DecWSConnections()
 	}
-
-	h.mu.Lock()
-	h.clients[c] = struct{}{}
-	h.mu.Unlock()
-	h.metrics.IncWSConnections()
-
-	go c.writePump(h.logger)
-	return c
 }
 
-func (h *Hub) Remove(c *client) {
-	h.mu.Lock()
-	if _, ok := h.clients[c]; !ok {
-		h.mu.Unlock()
-		return
+func (m *Manager) eventLocked(kind, text string) TerminalEvent {
+	st := m.statusLocked()
+	event := TerminalEvent{Event: kind, SessionID: st.SessionID, Connected: st.Connected, PrivateInput: st.PrivateInput,
+		Text: text, QueueDepth: st.QueueDepth, QueueMax: st.QueueMax, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	if kind == "queue.rejected" {
+		event.QueueRejectCode = "QUEUE_FULL"
 	}
-	delete(h.clients, c)
-	h.mu.Unlock()
-
-	h.metrics.DecWSConnections()
-	close(c.send)
-	_ = c.conn.Close()
+	return event
 }
 
-func (h *Hub) Broadcast(event TerminalEvent) {
-	h.mu.RLock()
-	clients := make([]*client, 0, len(h.clients))
-	for c := range h.clients {
-		clients = append(clients, c)
-	}
-	h.mu.RUnlock()
+func (m *Manager) publishLocked(kind, text string) {
+	m.broadcastLocked(m.eventLocked(kind, text))
+}
 
-	for _, c := range clients {
+func (m *Manager) broadcastLocked(event TerminalEvent) {
+	m.metrics.IncEventsBroadcast()
+	for ch := range m.clients {
 		select {
-		case c.send <- event:
+		case ch <- event:
 		default:
-			h.logger.Warn("websocket client slow, disconnecting")
-			h.Remove(c)
+			m.removeLocked(ch)
 		}
 	}
 }
 
-func (h *Hub) ReadLoop(c *client) {
+const maxOutputBytes = 32 * 1024
+
+type transcript struct {
+	chunks  []string
+	size    int
+	cursor  int64
+	changed chan struct{}
+}
+
+func (t *transcript) signal() {
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+func (t *transcript) reset() {
+	t.chunks = nil
+	t.size = 0
+	t.cursor++
+	t.signal()
+}
+
+func (t *transcript) append(text string) {
+	t.cursor++
+	t.chunks = append(t.chunks, text)
+	t.size += len(text)
+	for t.size > maxOutputBytes || len(t.chunks) > 512 {
+		t.size -= len(t.chunks[0])
+		t.chunks[0] = ""
+		t.chunks = t.chunks[1:]
+	}
+	t.signal()
+}
+
+type Output struct {
+	Status    Status
+	Text      string
+	Cursor    int64
+	Truncated bool
+}
+
+func (m *Manager) ReadOutput(ctx context.Context, after int64) Output {
+	return m.ReadWindow(ctx, after, 0, nil)
+}
+
+// ReadWindow waits for a bounded burst of output. It never consumes data
+// for another reader. The caller's deadline also bounds the quiet period.
+func (m *Manager) ReadWindow(ctx context.Context, after int64, quiet time.Duration, ready func(Output) bool) Output {
 	for {
-		if err := c.conn.SetReadDeadline(time.Now().Add(90 * time.Second)); err != nil {
-			return
+		m.mu.Lock()
+		t := &m.output
+		start := t.cursor - int64(len(t.chunks))
+		offset := after - start
+		missed := offset < 0 || after > t.cursor
+		if missed {
+			offset = 0
 		}
+		out := Output{m.statusLocked(), strings.Join(t.chunks[offset:], ""), t.cursor, missed && after != 0}
+		changed := t.changed
+		m.mu.Unlock()
 
-		opcode, _, err := readFrame(c.conn)
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				h.logger.Debug("websocket read failed", "error", err.Error())
+		if !out.Status.Connected || (ready != nil && out.Status.PrivateInput) || out.Truncated || ctx.Err() != nil {
+			return out
+		}
+		var settled <-chan time.Time
+		if after != out.Cursor && (ready == nil || ready(out)) {
+			if quiet <= 0 {
+				return out
 			}
-			return
+			settled = time.After(quiet)
 		}
-
-		if opcode == wsOpcodeClose {
-			return
-		}
-	}
-}
-
-func (c *client) writePump(logger *slog.Logger) {
-	for event := range c.send {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
-			return
-		}
-
-		payload, err := marshalEvent(event)
-		if err != nil {
-			logger.Debug("websocket event marshal failed", "error", err.Error())
-			continue
-		}
-
-		if err := writeTextFrame(c.conn, payload); err != nil {
-			logger.Debug("websocket write failed", "error", err.Error())
-			return
+		select {
+		case <-ctx.Done():
+			return out
+		case <-settled:
+			return out
+		case <-changed:
 		}
 	}
 }

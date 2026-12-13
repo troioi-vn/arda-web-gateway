@@ -7,10 +7,15 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -18,17 +23,27 @@ var (
 	ErrSessionAlreadyConnected = errors.New("session already connected")
 	ErrSessionNotConnected     = errors.New("session not connected")
 	ErrUpstreamUnavailable     = errors.New("upstream unavailable")
+	ErrInvalidCommand          = errors.New("expected one Windows-1251 line of up to 512 characters")
+	ErrPrivateInput            = errors.New("waiting for private input in the browser")
 )
+
+var (
+	ansiCSI        = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	passwordPrompt = regexp.MustCompile(`(?i)(парол[ья]|password|parol)[^.!?\n]{0,60}[:?]\s*$`)
+)
+
+func PlainText(text string) string { return ansiCSI.ReplaceAllString(text, "") }
 
 type DialFunc func(context.Context, string, string) (net.Conn, error)
 
 type TerminalEvent struct {
 	Event           string `json:"event"`
 	SessionID       string `json:"session_id"`
-	Connected       bool   `json:"connected,omitempty"`
+	Connected       bool   `json:"connected"`
+	PrivateInput    bool   `json:"private_input"`
 	Text            string `json:"text,omitempty"`
-	QueueDepth      int    `json:"queue_depth,omitempty"`
-	QueueMax        int    `json:"queue_max,omitempty"`
+	QueueDepth      int    `json:"queue_depth"`
+	QueueMax        int    `json:"queue_max"`
 	QueueRejectCode string `json:"queue_reject_code,omitempty"`
 	Timestamp       string `json:"timestamp"`
 }
@@ -36,354 +51,274 @@ type TerminalEvent struct {
 type Status struct {
 	SessionID    string
 	Connected    bool
+	PrivateInput bool
 	QueueDepth   int
 	QueueMax     int
 	LastActivity time.Time
 }
 
 type Manager struct {
-	mu      sync.RWMutex
-	logger  *slog.Logger
-	metrics *Metrics
-	hub     *Hub
-
+	// Serialize dial and teardown without blocking status reads during network I/O.
+	lifecycle     sync.Mutex
+	mu            sync.Mutex
+	logger        *slog.Logger
+	metrics       *Metrics
 	queueInterval time.Duration
 	queueMaxDepth int
 	dial          DialFunc
 	onTerminal    func(sessionID, text string)
 
-	session    *session
-	sessionSeq atomic.Uint64
+	session session
+	clients map[chan TerminalEvent]struct{}
+	output  transcript
 }
 
 type session struct {
 	id           string
-	host         string
-	port         int
-	connected    bool
-	lastActivity time.Time
 	conn         net.Conn
+	privateInput bool
+	lastActivity time.Time
 	queue        *CommandQueue
 }
 
-func NewManager(queueInterval time.Duration, queueMaxDepth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(sessionID, text string)) *Manager {
+func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(string, string)) *Manager {
 	if dial == nil {
-		dialer := &net.Dialer{Timeout: 8 * time.Second}
-		dial = dialer.DialContext
+		dial = (&net.Dialer{Timeout: 8 * time.Second}).DialContext
 	}
-
-	m := &Manager{
-		logger:        logger,
-		metrics:       metrics,
-		queueInterval: queueInterval,
-		queueMaxDepth: queueMaxDepth,
-		dial:          dial,
-		onTerminal:    onTerminal,
+	return &Manager{
+		logger: logger, metrics: metrics,
+		queueInterval: interval, queueMaxDepth: depth,
+		dial: dial, onTerminal: onTerminal,
+		clients: make(map[chan TerminalEvent]struct{}),
+		output:  transcript{changed: make(chan struct{})},
 	}
-	m.hub = NewHub(logger, metrics)
-	return m
-}
-
-func (m *Manager) Hub() *Hub {
-	return m.hub
 }
 
 func (m *Manager) Connect(host string, port int) (Status, error) {
-	address := fmt.Sprintf("%s:%d", host, port)
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if st := m.Status(); st.Connected {
+		return st, ErrSessionAlreadyConnected
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(port))
 	conn, err := m.dial(context.Background(), "tcp", address)
 	if err != nil {
 		return Status{}, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, err)
 	}
 
 	m.mu.Lock()
-	s := m.ensureSessionLocked()
-	if s.connected {
-		m.mu.Unlock()
-		_ = conn.Close()
-		return m.statusLocked(), ErrSessionAlreadyConnected
-	}
-
-	s.host = host
-	s.port = port
-	s.conn = conn
-	s.connected = true
-	s.lastActivity = time.Now().UTC()
-	s.queue.Start()
-	status := m.statusLocked()
-	m.mu.Unlock()
-
-	m.logger.Info("session connected", "session_id", status.SessionID, "host", host, "port", port)
-	m.Broadcast(TerminalEvent{
-		Event:      "session.connected",
-		SessionID:  status.SessionID,
-		Connected:  true,
-		Text:       fmt.Sprintf("connected to %s:%d", host, port),
-		QueueDepth: status.QueueDepth,
-		QueueMax:   status.QueueMax,
-		Timestamp:  nowRFC3339Nano(),
+	defer m.mu.Unlock()
+	id := uuid.NewString()
+	// Each worker captures its own socket. A delayed write can never reach a new character.
+	q := NewCommandQueue(id, m.queueMaxDepth, m.queueInterval, func(_ context.Context, command string) error {
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		payload, err := charmap.Windows1251.NewEncoder().String(command + "\n")
+		if err != nil {
+			return ErrInvalidCommand
+		}
+		if _, err = io.WriteString(conn, payload); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.session.conn == conn {
+			m.publishLocked("session.status", "")
+		}
+		return nil
+	}, m.logger.With("session_id", id), m.metrics, func(_ string, _ error, _, _ int) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.session.conn == conn {
+			m.publishLocked("queue.send_failed", "command send failed")
+			_ = conn.Close()
+		}
 	})
-
-	go m.readUpstream(status.SessionID, conn)
-	return status, nil
+	m.session = session{id: id, conn: conn, queue: q, lastActivity: time.Now().UTC()}
+	m.output.reset()
+	q.Start()
+	m.publishLocked("session.connected", "connected to "+address)
+	m.logger.Info("session connected", "session_id", id, "address", address)
+	go m.readUpstream(id, conn)
+	return m.statusLocked(), nil
 }
 
 func (m *Manager) Disconnect() (Status, int, error) {
-	return m.disconnect("", "manual disconnect", true)
+	return m.DisconnectSession("")
+}
+
+func (m *Manager) DisconnectSession(expected string) (Status, int, error) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	s := m.session
+	if s.conn == nil || expected != "" && expected != s.id {
+		status := m.statusLocked()
+		m.mu.Unlock()
+		return status, 0, ErrSessionNotConnected
+	}
+	m.session.conn = nil
+	m.session.privateInput = false
+	m.session.lastActivity = time.Now().UTC()
+	m.output.signal()
+	m.mu.Unlock()
+	_ = s.conn.Close()
+	dropped := s.queue.StopAndDrop()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.publishLocked("session.disconnected", fmt.Sprintf("disconnected, dropped_unsent=%d", dropped))
+	m.logger.Info("session disconnected", "session_id", s.id, "dropped_unsent", dropped)
+	return m.statusLocked(), dropped, nil
 }
 
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.ensureSessionLocked()
 	return m.statusLocked()
 }
 
-func (m *Manager) Enqueue(command string) (Status, error) {
-	m.mu.Lock()
-	s := m.ensureSessionLocked()
-	if !s.connected {
-		status := m.statusLocked()
-		m.mu.Unlock()
-		return status, ErrSessionNotConnected
+func (m *Manager) statusLocked() Status {
+	s := m.session
+	st := Status{SessionID: s.id, Connected: s.conn != nil, PrivateInput: s.privateInput, QueueMax: m.queueMaxDepth, LastActivity: s.lastActivity}
+	if st.Connected {
+		st.QueueDepth = s.queue.Depth()
 	}
+	return st
+}
 
-	depth, err := s.queue.Enqueue(command)
-	if err != nil {
-		status := m.statusLocked()
-		m.mu.Unlock()
-		if errors.Is(err, ErrQueueFull) {
-			m.Broadcast(TerminalEvent{
-				Event:           "queue.rejected",
-				SessionID:       status.SessionID,
-				Text:            "command rejected: queue full",
-				QueueDepth:      depth,
-				QueueMax:        s.queue.MaxDepth(),
-				QueueRejectCode: "QUEUE_FULL",
-				Timestamp:       nowRFC3339Nano(),
-			})
+// Receipt records the cursor before any response can reach the transcript.
+type Receipt struct {
+	Status
+	Cursor int64
+	Queued int
+}
+
+func (m *Manager) EnqueueBrowser(expected, command string, literal bool) (Status, error) {
+	r, err := m.enqueue(expected, []string{command}, false, literal)
+	return r.Status, err
+}
+
+func (m *Manager) EnqueueAgent(expected string, lines []string) (Receipt, error) {
+	if expected == "" {
+		return Receipt{}, ErrSessionNotConnected
+	}
+	return m.enqueue(expected, lines, true, false)
+}
+
+func route(line string) []string {
+	steps := strings.Fields(line)
+	if len(steps) > 1 {
+		for _, step := range steps {
+			switch strings.ToLower(step) {
+			case "с", "ю", "в", "з", "север", "юг", "восток", "запад", "вверх", "вниз",
+				"n", "s", "e", "w", "u", "d", "north", "south", "east", "west", "up", "down":
+			default:
+				return []string{line}
+			}
 		}
-		return status, err
+		return steps
 	}
-
-	s.lastActivity = time.Now().UTC()
-	status := m.statusLocked()
-	status.QueueDepth = depth
-	m.mu.Unlock()
-
-	m.Broadcast(TerminalEvent{
-		Event:      "queue.accepted",
-		SessionID:  status.SessionID,
-		Text:       command,
-		QueueDepth: depth,
-		QueueMax:   status.QueueMax,
-		Timestamp:  nowRFC3339Nano(),
-	})
-	return status, nil
+	return []string{line}
 }
 
-func (m *Manager) ensureSessionLocked() *session {
-	if m.session != nil {
-		return m.session
-	}
-
-	sessionID := fmt.Sprintf("s-%d", m.sessionSeq.Add(1))
-	s := &session{
-		id:           sessionID,
-		connected:    false,
-		lastActivity: time.Now().UTC(),
-	}
-
-	s.queue = NewCommandQueue(
-		sessionID,
-		m.queueMaxDepth,
-		m.queueInterval,
-		func(ctx context.Context, command string) error {
-			_ = ctx
-			return m.writeCommand(sessionID, command)
-		},
-		m.logger.With("session_id", sessionID),
-		m.metrics,
-		func(command string, err error, queueDepth int, queueMax int) {
-			m.Broadcast(TerminalEvent{
-				Event:      "queue.send_failed",
-				SessionID:  sessionID,
-				Text:       command,
-				QueueDepth: queueDepth,
-				QueueMax:   queueMax,
-				Timestamp:  nowRFC3339Nano(),
-			})
-			m.logger.Error("queue send failure event broadcast", "session_id", sessionID, "command", command, "queue_depth", queueDepth, "queue_max", queueMax, "error", err.Error())
-		},
-	)
-
-	m.session = s
-	return s
-}
-
-func (m *Manager) writeCommand(sessionID, command string) error {
-	m.mu.RLock()
-	if m.session == nil || m.session.id != sessionID || !m.session.connected || m.session.conn == nil {
-		m.mu.RUnlock()
-		return ErrSessionNotConnected
-	}
-	conn := m.session.conn
-	m.mu.RUnlock()
-
-	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return err
-	}
-	payload, err := charmap.Windows1251.NewEncoder().Bytes([]byte(command + "\n"))
-	if err != nil {
-		m.logger.Warn("failed to encode command to cp1251, falling back to utf-8 bytes", "session_id", sessionID, "error", err.Error())
-		payload = []byte(command + "\n")
-	}
-	if _, err := conn.Write(payload); err != nil {
-		return err
-	}
-
+func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool) (Receipt, error) {
 	m.mu.Lock()
-	if m.session != nil && m.session.id == sessionID {
-		m.session.lastActivity = time.Now().UTC()
+	defer m.mu.Unlock()
+	s := &m.session
+	receipt := Receipt{Status: m.statusLocked(), Cursor: m.output.cursor}
+	if s.conn == nil || expected != "" && expected != s.id {
+		return receipt, ErrSessionNotConnected
 	}
-	m.mu.Unlock()
-	return nil
+	if fromMCP && s.privateInput {
+		return receipt, ErrPrivateInput
+	}
+	if len(lines) == 0 {
+		return receipt, ErrInvalidCommand
+	}
+	var commands []string
+	for _, line := range lines {
+		if utf8.RuneCountInString(line) > 512 || strings.IndexFunc(line, unicode.IsControl) >= 0 {
+			return receipt, ErrInvalidCommand
+		}
+		if _, err := charmap.Windows1251.NewEncoder().String(line); err != nil {
+			return receipt, ErrInvalidCommand
+		}
+		if literal || s.privateInput {
+			commands = append(commands, line)
+		} else {
+			commands = append(commands, route(line)...)
+		}
+		if len(commands) > m.queueMaxDepth {
+			break // The queue rejects the entire oversized batch.
+		}
+	}
+	depth, err := s.queue.Enqueue(commands...)
+	if err != nil {
+		m.publishLocked("queue.rejected", "command rejected: queue full")
+		return receipt, err
+	}
+	s.lastActivity = time.Now().UTC()
+	receipt.Status = m.statusLocked()
+	receipt.QueueDepth = depth
+	receipt.Queued = len(commands)
+	message := "command queued"
+	if fromMCP {
+		message = "MCP › " + strings.Join(lines, " › ")
+	}
+	event := m.eventLocked("queue.accepted", message)
+	event.QueueDepth = depth
+	m.broadcastLocked(event)
+	return receipt, nil
 }
 
-func (m *Manager) readUpstream(sessionID string, conn net.Conn) {
+func (m *Manager) readUpstream(id string, conn net.Conn) {
+	defer m.DisconnectSession(id)
 	filter := &TelnetFilter{}
+	var prompt string
 	decoder := NewTextDecoder()
 	buffer := make([]byte, 4096)
-
 	for {
-		if err := conn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
-			m.handleUpstreamDisconnect(sessionID, fmt.Errorf("set read deadline failed: %w", err))
-			return
-		}
-
 		n, err := conn.Read(buffer)
 		if n > 0 {
-			payload := filter.Filter(buffer[:n])
-			if len(payload) > 0 {
-				text := decoder.Decode(payload)
-				m.onTerminalOutput(sessionID, text)
-			}
-		}
-
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			text := decoder.Decode(filter.Filter(buffer[:n]))
+			m.mu.Lock()
+			if m.session.conn != conn {
+				m.mu.Unlock()
 				return
 			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
+			if text != "" {
+				prompt += text
+				if len(prompt) > 512 {
+					prompt = prompt[len(prompt)-512:]
+				}
+				prompt = prompt[strings.LastIndexByte(prompt, '\n')+1:]
 			}
-			m.handleUpstreamDisconnect(sessionID, err)
+			private := filter.PrivateInput || passwordPrompt.MatchString(PlainText(prompt))
+			if m.session.privateInput != private {
+				m.session.privateInput = private
+				if private {
+					// Never feed the remainder of a route to a password prompt.
+					m.session.queue.DropPending()
+				}
+				m.output.signal()
+				m.publishLocked("session.status", "")
+			}
+			if text != "" {
+				m.session.lastActivity = time.Now().UTC()
+				if m.onTerminal != nil {
+					m.onTerminal(id, text)
+				}
+				m.output.append(text)
+				m.publishLocked("terminal.output", text)
+			}
+			m.mu.Unlock()
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				m.logger.Warn("upstream read failed", "error", err)
+			}
 			return
 		}
 	}
-}
-
-func (m *Manager) onTerminalOutput(sessionID, text string) {
-	if m.onTerminal != nil {
-		m.onTerminal(sessionID, text)
-	}
-
-	m.mu.Lock()
-	if m.session != nil && m.session.id == sessionID {
-		m.session.lastActivity = time.Now().UTC()
-	}
-	m.mu.Unlock()
-
-	m.Broadcast(TerminalEvent{
-		Event:     "terminal.output",
-		SessionID: sessionID,
-		Text:      text,
-		Timestamp: nowRFC3339Nano(),
-	})
-}
-
-func (m *Manager) handleUpstreamDisconnect(sessionID string, err error) {
-	reason := "upstream disconnected"
-	if err != nil && !errors.Is(err, io.EOF) {
-		reason = fmt.Sprintf("upstream disconnected: %v", err)
-	}
-	_, _, _ = m.disconnect(sessionID, reason, false)
-}
-
-func (m *Manager) disconnect(expectedSessionID, reason string, failIfNotConnected bool) (Status, int, error) {
-	m.mu.Lock()
-	s := m.ensureSessionLocked()
-	if !s.connected {
-		status := m.statusLocked()
-		m.mu.Unlock()
-		if failIfNotConnected {
-			return status, 0, ErrSessionNotConnected
-		}
-		return status, 0, nil
-	}
-	if expectedSessionID != "" && s.id != expectedSessionID {
-		status := m.statusLocked()
-		m.mu.Unlock()
-		return status, 0, nil
-	}
-
-	conn := s.conn
-	s.conn = nil
-	s.connected = false
-	s.lastActivity = time.Now().UTC()
-	queue := s.queue
-	status := m.statusLocked()
-	m.mu.Unlock()
-
-	if conn != nil {
-		_ = conn.Close()
-	}
-	dropped := queue.StopAndDrop()
-	status.QueueDepth = 0
-
-	m.logger.Info("session disconnected", "session_id", status.SessionID, "reason", reason, "dropped_unsent", dropped)
-	m.Broadcast(TerminalEvent{
-		Event:      "session.disconnected",
-		SessionID:  status.SessionID,
-		Connected:  false,
-		Text:       fmt.Sprintf("%s, dropped_unsent=%d", reason, dropped),
-		QueueDepth: 0,
-		QueueMax:   status.QueueMax,
-		Timestamp:  nowRFC3339Nano(),
-	})
-	return status, dropped, nil
-}
-
-func (m *Manager) BuildStatusEvent() TerminalEvent {
-	status := m.Status()
-	return TerminalEvent{
-		Event:      "session.status",
-		SessionID:  status.SessionID,
-		Connected:  status.Connected,
-		QueueDepth: status.QueueDepth,
-		QueueMax:   status.QueueMax,
-		Timestamp:  nowRFC3339Nano(),
-	}
-}
-
-func (m *Manager) Broadcast(event TerminalEvent) {
-	m.metrics.IncEventsBroadcast()
-	m.hub.Broadcast(event)
-}
-
-func (m *Manager) statusLocked() Status {
-	if m.session == nil {
-		return Status{}
-	}
-
-	return Status{
-		SessionID:    m.session.id,
-		Connected:    m.session.connected,
-		QueueDepth:   m.session.queue.Depth(),
-		QueueMax:     m.session.queue.MaxDepth(),
-		LastActivity: m.session.lastActivity,
-	}
-}
-
-func nowRFC3339Nano() string {
-	return time.Now().UTC().Format(time.RFC3339Nano)
 }

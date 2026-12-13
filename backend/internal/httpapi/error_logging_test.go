@@ -53,17 +53,11 @@ func (m stubManager) Status() gateway.Status {
 	return m.statusFn()
 }
 
-func (m stubManager) Enqueue(command string) (gateway.Status, error) {
+func (m stubManager) EnqueueBrowser(_ string, command string, _ bool) (gateway.Status, error) {
 	return m.enqueueFn(command)
 }
 
-func (m stubManager) Hub() *gateway.Hub {
-	return nil
-}
-
-func (m stubManager) BuildStatusEvent() gateway.TerminalEvent {
-	return gateway.TerminalEvent{}
-}
+func (m stubManager) Subscribe() (<-chan gateway.TerminalEvent, func()) { panic("unused") }
 
 type stubStateSnapshotter struct {
 	snapshot state.Snapshot

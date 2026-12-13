@@ -20,7 +20,7 @@ func TestHealthEndpoint(t *testing.T) {
 		BuildCommit:  "abc123",
 	}, slog.Default())
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v0/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v0/health", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 

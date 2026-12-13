@@ -1,22 +1,17 @@
 services:
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    env_file:
-      - .env
+    build: ./backend
+    environment:
+      APP_HOST: 0.0.0.0
     ports:
-      - "8080:8080"
-    restart: unless-stopped
+      - "127.0.0.1:8787:8787"
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    build: ./frontend
+    command: npm run dev -- --host 0.0.0.0
     environment:
-      - CHOKIDAR_USEPOLLING=true
+      VITE_API_PROXY_TARGET: http://backend:8787
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     depends_on:
       - backend
-    restart: unless-stopped

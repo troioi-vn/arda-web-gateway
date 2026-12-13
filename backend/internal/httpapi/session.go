@@ -13,9 +13,8 @@ import (
 )
 
 type sessionConnectRequest struct {
-	Host            string `json:"host"`
-	Port            int    `json:"port"`
-	CredentialAlias string `json:"credential_alias"`
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 type sessionStatusPayload struct {
@@ -27,7 +26,9 @@ type sessionStatusPayload struct {
 }
 
 type enqueueRequest struct {
-	Command string `json:"command"`
+	Literal   bool    `json:"literal"`
+	Command   *string `json:"command"`
+	SessionID string  `json:"session_id"`
 }
 
 type enqueuePayload struct {
@@ -45,8 +46,13 @@ func (r *Router) handleSessionConnect(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 
-	if strings.TrimSpace(payload.Host) == "" || payload.Port <= 0 {
-		writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", "host and port are required", nil)
+	if payload.Host == "" && payload.Port == 0 {
+		payload.Host = r.cfg.MUDHost
+		payload.Port = r.cfg.MUDPort
+	}
+	if strings.TrimSpace(payload.Host) == "" || payload.Port <= 0 || payload.Port > 65535 ||
+		(r.cfg.MUDHost != "" && (payload.Host != r.cfg.MUDHost || payload.Port != r.cfg.MUDPort)) {
+		writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", "use the configured MUD host and port", nil)
 		return
 	}
 
@@ -111,13 +117,19 @@ func (r *Router) handleEnqueueCommand(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 
-	status, err := r.manager.Enqueue(payload.Command)
+	if payload.Command == nil {
+		writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", "command is required", nil)
+		return
+	}
+	status, err := r.manager.EnqueueBrowser(payload.SessionID, *payload.Command, payload.Literal)
 	if err != nil {
 		switch {
 		case errors.Is(err, gateway.ErrSessionNotConnected):
 			writeError(r.logger, w, http.StatusConflict, requestID, "SESSION_NOT_CONNECTED", "session is not connected", map[string]any{
 				"session_id": status.SessionID,
 			})
+		case errors.Is(err, gateway.ErrInvalidCommand):
+			writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", err.Error(), nil)
 		case errors.Is(err, gateway.ErrQueueFull):
 			writeError(r.logger, w, http.StatusTooManyRequests, requestID, "QUEUE_FULL", "command queue is full", map[string]any{
 				"session_id":  status.SessionID,

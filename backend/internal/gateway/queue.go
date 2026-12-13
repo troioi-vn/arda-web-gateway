@@ -57,16 +57,17 @@ func (q *CommandQueue) Start() {
 	go q.run(q.stopCh, q.doneCh)
 }
 
-func (q *CommandQueue) Enqueue(command string) (int, error) {
+func (q *CommandQueue) Enqueue(commands ...string) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if len(q.commands) >= q.maxDepth {
+	// Reserve the entire batch under one lock. A rejected route never moves the player.
+	if len(commands) > q.maxDepth-len(q.commands) {
 		q.metrics.IncQueueRejected()
 		return len(q.commands), ErrQueueFull
 	}
 
-	q.commands = append(q.commands, command)
+	q.commands = append(q.commands, commands...)
 	depth := len(q.commands)
 	q.metrics.SetQueueDepth(depth)
 	return depth, nil
@@ -82,11 +83,27 @@ func (q *CommandQueue) MaxDepth() int {
 	return q.maxDepth
 }
 
-func (q *CommandQueue) StopAndDrop() int {
-	q.mu.Lock()
+func (q *CommandQueue) dropLocked() int {
 	dropped := len(q.commands)
+	clear(q.commands)
 	q.commands = q.commands[:0]
 	q.metrics.SetQueueDepth(0)
+	if dropped > 0 {
+		q.metrics.AddQueueDropped(dropped)
+		q.metrics.AddQueueDroppedForSession(q.sessionID, dropped)
+	}
+	return dropped
+}
+
+func (q *CommandQueue) DropPending() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.dropLocked()
+}
+
+func (q *CommandQueue) StopAndDrop() int {
+	q.mu.Lock()
+	dropped := q.dropLocked()
 
 	if !q.running {
 		q.mu.Unlock()
@@ -102,12 +119,6 @@ func (q *CommandQueue) StopAndDrop() int {
 
 	close(stopCh)
 	<-doneCh
-
-	if dropped > 0 {
-		q.metrics.AddQueueDropped(dropped)
-		q.metrics.AddQueueDroppedForSession(q.sessionID, dropped)
-	}
-
 	return dropped
 }
 
@@ -131,7 +142,7 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 			if err := q.sender(context.Background(), command); err != nil {
 				q.metrics.IncQueueSendFailed()
 				queueDepth := q.Depth()
-				q.logger.Error("command send failed", "command", command, "queue_depth", queueDepth, "queue_max", q.maxDepth, "error", err.Error())
+				q.logger.Error("command send failed", "queue_depth", queueDepth, "queue_max", q.maxDepth, "error", err.Error())
 				if q.onFailure != nil {
 					q.onFailure(command, err, queueDepth, q.maxDepth)
 				}
@@ -141,7 +152,7 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 			elapsed := time.Since(start)
 			q.metrics.IncQueueSent()
 			q.metrics.ObserveQueueSendLatency(elapsed)
-			q.logger.Info("command sent", "command", command, "elapsed_ms", elapsed.Milliseconds())
+			q.logger.Info("command sent", "elapsed_ms", elapsed.Milliseconds())
 		}
 	}
 }
@@ -155,6 +166,7 @@ func (q *CommandQueue) pop() (string, bool) {
 	}
 
 	command := q.commands[0]
+	q.commands[0] = ""
 	q.commands = q.commands[1:]
 	q.metrics.SetQueueDepth(len(q.commands))
 	return command, true

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -30,9 +31,8 @@ type sessionManager interface {
 	Connect(host string, port int) (gateway.Status, error)
 	Disconnect() (gateway.Status, int, error)
 	Status() gateway.Status
-	Enqueue(command string) (gateway.Status, error)
-	Hub() *gateway.Hub
-	BuildStatusEvent() gateway.TerminalEvent
+	EnqueueBrowser(expected, command string, literal bool) (gateway.Status, error)
+	Subscribe() (<-chan gateway.TerminalEvent, func())
 }
 
 type stateSnapshotter interface {
@@ -60,20 +60,22 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	stateService := state.NewService(cfg.SQLitePath, logger)
 	suggestionClient := suggestions.NewOpenRouterClient(cfg.OpenRouterBaseURL, cfg.OpenRouterModel, cfg.OpenRouterAPIKey, cfg.OpenRouterTimeout)
 	suggestionService := suggestions.NewService(logger, suggestionClient, stateService, cfg.SuggestDebounce, cfg.SuggestRecentLines)
+	manager := gateway.NewManager(queueInterval, queueMaxDepth, logger, metrics, nil, func(sessionID, text string) {
+		if err := stateService.Ingest(sessionID, text); err != nil {
+			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
+		}
+		if cfg.EnableSuggestions && cfg.OpenRouterAPIKey != "" {
+			suggestionService.IngestTerminal(sessionID, text)
+		}
+	})
 	r := &Router{
 		cfg:         cfg,
 		logger:      logger,
 		metrics:     metrics,
 		state:       stateService,
 		suggestions: suggestionService,
-		manager: gateway.NewManager(queueInterval, queueMaxDepth, logger, metrics, nil, func(sessionID, text string) {
-			if err := stateService.Ingest(sessionID, text); err != nil {
-				logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
-			}
-			suggestionService.IngestTerminal(sessionID, text)
-		}),
+		manager:     manager,
 	}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v0/health", r.handleHealth)
 	mux.HandleFunc("GET /api/v0/session/status", r.handleSessionStatus)
@@ -85,7 +87,13 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /api/v0/commands/enqueue", r.handleEnqueueCommand)
 	mux.HandleFunc("GET /api/v0/ws/terminal", r.handleTerminalWS)
 	mux.HandleFunc("GET /metrics", r.handleMetrics)
-	return withRequestLogging(r.logger, r.nextRequestID, mux)
+	mux.Handle("/mcp", newMCPHandler(cfg, manager, stateService))
+	if cfg.StaticDir != "" {
+		files := http.FileServer(http.Dir(cfg.StaticDir))
+		mux.Handle("GET /{$}", files)
+		mux.Handle("GET /assets/", files)
+	}
+	return withRequestLogging(r.logger, r.nextRequestID, localOnly(mux))
 }
 
 func (r *Router) nextRequestID() string {
@@ -183,4 +191,24 @@ func withRequestLogging(logger *slog.Logger, nextRequestID func() string, next h
 
 func itoa(v uint64) string {
 	return strconv.FormatUint(v, 10)
+}
+
+// Keep browser requests on the same origin, including WebSocket upgrades.
+// Host validation also covers requests without an Origin header.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		host := (&url.URL{Host: req.Host}).Hostname()
+		if host != "localhost" && !net.ParseIP(host).IsLoopback() {
+			http.Error(w, "local requests only", http.StatusForbidden)
+			return
+		}
+		if origin := req.Header.Get("Origin"); origin != "" && origin != "http://"+req.Host {
+			http.Error(w, "cross-origin request denied", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		req.Body = http.MaxBytesReader(w, req.Body, 64<<10)
+		next.ServeHTTP(w, req)
+	})
 }

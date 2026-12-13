@@ -1,37 +1,40 @@
 SHELL := /bin/bash
-
-.PHONY: help run-backend test-backend fmt-backend dev-frontend api-generate docker-up docker-down bootstrap
+.PHONY: help play run-backend test test-backend fmt-backend dev-frontend api-generate docker-up docker-down bootstrap
 
 help:
-	@echo "Available targets:"
-	@echo "  bootstrap      - Print setup checklist"
-	@echo "  run-backend    - Run Go backend locally"
-	@echo "  test-backend   - Run backend unit tests"
-	@echo "  fmt-backend    - Format backend Go files"
-	@echo "  dev-frontend   - Run frontend dev server"
-	@echo "  api-generate   - Generate frontend API client from OpenAPI"
-	@echo "  docker-up      - Start local stack with Docker Compose"
-	@echo "  docker-down    - Stop local stack"
+	@echo "make play          Build and run http://127.0.0.1:8787 (MCP at /mcp)"
+	@echo "make test          Go race tests, UI tests and production build"
+	@echo "make run-backend   Run the Go service"
+	@echo "make dev-frontend  Start Vite with hot reload"
+	@echo "make api-generate  Regenerate the browser client"
 
-bootstrap:
-	@./scripts/bootstrap.sh
+frontend/node_modules/.arda-installed: frontend/package-lock.json frontend/package.json
+	cd frontend && npm ci --no-audit --no-fund
+	touch $@
+
+bootstrap: frontend/node_modules/.arda-installed
+	cd backend && go mod download
+
+play: frontend/node_modules/.arda-installed
+	cd frontend && npm run build
+	cd backend && APP_STATIC_DIR=../frontend/dist go run ./cmd/gateway
 
 run-backend:
-	@set -a; \
-	if [ -f .env ]; then source .env; fi; \
-	set +a; \
 	cd backend && go run ./cmd/gateway
 
+test: frontend/node_modules/.arda-installed test-backend
+	cd frontend && npm test && npm run build
+
 test-backend:
-	cd backend && go test ./...
+	cd backend && go test -race ./...
 
 fmt-backend:
-	cd backend && gofmt -w $$(find . -name '*.go' -type f)
+	cd backend && gofmt -w cmd internal
 
-dev-frontend:
+dev-frontend: frontend/node_modules/.arda-installed
 	cd frontend && npm run dev
 
-api-generate:
+api-generate: frontend/node_modules/.arda-installed
 	cd frontend && npm run api:generate
 
 docker-up:

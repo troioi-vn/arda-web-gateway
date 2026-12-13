@@ -39,6 +39,7 @@ func TestStateSnapshotEndpointUsesPersistedState(t *testing.T) {
 
 	upstream := newFakeUpstream(t)
 	defer upstream.Close()
+	upstream.SetResponse("look", "У ручья.\nВы видите землю.\nВыходы: юг.\n")
 
 	handler := NewRouter(config.Config{
 		Host:              "127.0.0.1",
@@ -81,7 +82,7 @@ func TestStateSnapshotEndpointUsesPersistedState(t *testing.T) {
 	_ = readUntilEvent(t, conn, "terminal.output", 2*time.Second)
 
 	response := getStateSnapshot(t, baseURL+"/api/v0/state/snapshot")
-	if response.Data.Location == "" {
+	if response.Data.Location != "У ручья." {
 		t.Fatalf("expected location in snapshot")
 	}
 }

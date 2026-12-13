@@ -12,9 +12,11 @@ type store interface {
 }
 
 type Service struct {
-	logger *slog.Logger
-	parser *Parser
-	store  store
+	ingestMu  sync.Mutex
+	sessionID string
+	logger    *slog.Logger
+	parser    *Parser
+	store     store
 }
 
 func NewService(sqlitePath string, logger *slog.Logger) *Service {
@@ -34,7 +36,13 @@ func NewService(sqlitePath string, logger *slog.Logger) *Service {
 }
 
 func (s *Service) Ingest(sessionID, text string) error {
-	delta := s.parser.Parse(text)
+	s.ingestMu.Lock()
+	defer s.ingestMu.Unlock()
+	if sessionID != s.sessionID {
+		s.sessionID = sessionID
+		s.parser = NewParser()
+	}
+	delta := s.parser.Feed(text)
 	if delta.Empty() {
 		return nil
 	}
@@ -66,7 +74,7 @@ func (m *memoryStore) UpsertDelta(sessionID string, delta Delta) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if !m.found {
+	if !m.found || m.snapshot.SessionID != sessionID {
 		m.snapshot = Snapshot{SessionID: sessionID, Equipment: map[string]string{}}
 		m.found = true
 	}

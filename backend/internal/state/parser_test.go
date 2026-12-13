@@ -84,3 +84,58 @@ func loadFixture(t *testing.T, name string) string {
 	}
 	return string(content)
 }
+
+func TestWelcomeBannerIsNotARoom(t *testing.T) {
+	if got := NewParser().Parse("   Y Y Y Y Y\n   ccccccc\nViberite kodirovku: 1 - CP1251\nВведите ваше имя: "); !got.Empty() {
+		t.Fatalf("banner became state: %+v", got)
+	}
+}
+
+func TestLocalizedPromptAndLatestRoom(t *testing.T) {
+	const text = "У моста.\nВыходы: запад.\n<30/30зд 55/100ма 80/90дв 201оп> " +
+		"\x1b[36mОбщий зал таверны.\x1b[0m\nВ углу горит камин.\nВыходы: юг.\n" +
+		"Светящийся шарик парит в воздухе. (9)\n" +
+		"<\x1b[31m-2\x1b[0m/49зд 33/100ма 7/120дв 123оп Серый жук:сильно ранен> "
+	want := PromptTuple{-2, 49, 33, 100, 7, 120, 123}
+	if got := CountPrompts(normalizeText(text)); got != 2 {
+		t.Fatalf("prompt count %d", got)
+	}
+	// Split in every possible position, including inside an ANSI sequence.
+	for i := range text {
+		p := NewParser()
+		var snap Snapshot
+		mergeSnapshot(&snap, p.Feed(text[:i]))
+		mergeSnapshot(&snap, p.Feed(text[i:]))
+		if snap.Prompt == nil || *snap.Prompt != want || snap.Location != "Общий зал таверны." {
+			t.Fatalf("split %d: %+v, prompt %+v", i, snap, snap.Prompt)
+		}
+	}
+}
+
+func TestIncompletePromptAndRoomNoise(t *testing.T) {
+	p := NewParser()
+	for _, line := range []string{
+		"Светящийся шарик парит в воздухе. (9)",
+		"Вы парировали выпад мухи!",
+		"Совет: проверьте выходы",
+		"Оружие: метательное | 0% | 85% | любая",
+		"<30/49зд 100/100ма 74/120дв 123оп",
+	} {
+		if got := p.Parse(line); !got.Empty() {
+			t.Errorf("%q became state: %+v", line, got)
+		}
+	}
+}
+
+func TestSessionDoesNotInheritPendingRoomOrPrompt(t *testing.T) {
+	s := &Service{parser: NewParser(), store: newMemoryStore()}
+	if err := s.Ingest("one", "Первый зал.\n<9/10зд "); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ingest("two", "1/2ма 3/4дв 5оп>\nВыходы: юг.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if snap, found, err := s.Snapshot(); err != nil || found {
+		t.Fatalf("leaked state: %+v %v", snap, err)
+	}
+}

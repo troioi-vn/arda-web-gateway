@@ -1,146 +1,105 @@
 # Arda Web Gateway
 
-A planning-first project to build a safe, observable web gateway for Arda MUD.
+Play the Russian text MUD Arda from a local browser. The Go gateway owns one Telnet
+connection. Browser tabs and an optional MCP client share the character, output and
+command queue. The gateway never starts a game session on its own.
 
-The gateway connects a modern browser terminal to the existing MUD Telnet server (`86.110.194.3:7000`) and layers in AI-assisted action suggestions with strict safety controls.
+## Play
 
-## Project Status
-This repository is currently in an extended **planning-first phase**.
+Install Go 1.25+, Node.js 22.13+ with npm, and GNU Make. From the repository root run
 
-Implementation is intentionally delayed until:
-- Scope is stable.
-- API contracts are defined.
-- Milestones and testing strategy are explicit.
+```sh
+make play
+```
 
-Phase 0 bootstrap is now completed to unblock implementation:
-- Backend service skeleton with `GET /api/v0/health`.
-- Frontend React/Vite scaffold with terminal-first placeholder layout.
-- OpenAPI v0 file and Orval configuration.
-- Docker Compose local parity baseline.
-- Parser fixture directory seeded for golden test corpus.
+The first run installs the pinned frontend dependencies and downloads Go modules.
+Open [the terminal](http://127.0.0.1:8787/) and choose **Подключиться**.
 
-Milestone 1 progress:
-- M1-02/M1-03 shipped: WS baseline + command queue/rate limiting with tests.
-- M1-04 baseline shipped: real Telnet TCP bridge (upstream read/write loop) with disconnect drop semantics.
-- M1-08 baseline shipped: frontend wired to `/api/v0/ws/terminal` with queue metadata and `QUEUE_FULL` inline + toast UX.
-- M1-09 shipped (2026-03-05): OpenAPI v0 now matches backend session/state/suggestions envelopes and frontend HTTP usage is Orval-generated.
-- M1-10 shipped (2026-03-05): integration hardening completed (queue burst pacing/reject tests, reconnect no-replay checks, fixture-backed snapshot regression, full backend/frontend test gate pass).
-- M1-11 shipped (2026-03-05): temporary frontend trigger runner reads `frontend/src/tmp-triggers.json` and enqueues mapped commands when trigger text appears in terminal output.
-- M1-12 shipped (2026-03-05): suggestion UX controls added (`Refuse` action + AI On/Off toggle); accept/refuse now clears current suggestion and starts a fresh suggestion cycle.
-- M1-13 shipped (2026-03-05): suggestion reliability hardening completed (markdown-fenced JSON normalization, increased OpenRouter timeout default, single retry on timeout-class failures).
-- M1-15 groundwork shipped: metrics include send-latency histogram and dropped-unsent counters per session.
-- M1-16 shipped (2026-03-05): error observability hardening completed (request correlation logs with `request_id/status/latency`, root-cause logging before `INTERNAL_ERROR`, JSON write-failure logs, queue send-failure metric/event `gateway_queue_send_failed_total` + `queue.send_failed`).
+1. At `Viberite kodirovku`, enter **1** for Windows-1251.
+2. Enter your character name in Latin letters. The game also offers `NEW` for registration.
+3. Check for the closed lock before entering a password. Click the open lock to hide
+   the next line manually if necessary. Hidden input stays out of local history and echo.
+4. Use Enter to submit a line (including an empty one), ↑/↓ for history, and +/−
+   for text size. Scrolling up pauses auto-scroll. A button returns to live output.
+5. Type `с с с` to walk north three times or `з ю ю ю в` for a mixed route.
+   Only lines made entirely of directions expand. Ordinary arguments such as
+   `смотреть север` and hidden input stay together. A route must fit in the
+   queue. Steps run at the normal pace even if an earlier exit is blocked.
 
-Upcoming planning focus (post-M1):
-- M2: explicit parser-state resync flow and terminal burst-output responsiveness safeguards.
-- M4: macro replay precondition checks so macros are rejected safely when start-state does not match.
+Refreshing a tab restores recent server output. Closing a tab leaves the game running.
+Log out in the game first, then use **Отключиться** to close the shared connection.
+Ctrl+C stops the local gateway.
 
-## Goals
-- Deliver an immersive terminal-first MUD web client.
-- Keep transport reliable (WebSocket <-> Telnet) under rapid user input.
-- Correct CP1251 text decoding and SMAUG `Я` artifact behavior.
-- Add practical AI assistance (suggestions first, autonomy later with safety guards).
-- Maintain observability and predictable operations from day one.
+**Privacy.** The connection to Arda uses plaintext Telnet. Use a unique game password.
+The gateway is for a single trusted local machine. Other local processes can read
+output and send commands. Never expose the port through a tunnel or public proxy.
+The server may include player chat or other private information in its output.
 
-## Features (Current)
-- Live browser terminal over WebSocket with real Telnet upstream bridge.
-- Command queue/rate limiting (default 500ms pacing, max depth 20, overflow reject).
-- Queue visibility and user feedback (`QUEUE_FULL` inline status + toasts).
-- CP1251 decoding with SMAUG lowercase `Я` artifact correction.
-- Fixture-backed parser/state extraction baseline and snapshot API surface.
-- AI Auto-Suggest pipeline with strict JSON contract (`commands`, `reason`, `expected_outcome`).
-- Suggestion freshness controls (debounce + stale-response discard).
-- Suggestion UX controls: clickable command actions, explicit `Refuse`, and `AI On/Off` toggle.
-- Suggestion reliability guards: fenced JSON normalization and timeout retry hardening.
-- OpenAPI v0 + Orval-generated frontend client kept in contract sync.
-- Structured observability (request correlation logs + queue send-failure metric/event).
+## Play with an MCP client
 
-## Non-Goals (MVP)
-- Full autonomous gameplay loop.
-- Heavy visual UI overlays that reduce terminal immersion.
-- Advanced analytics dashboards.
+Use Streamable HTTP at `http://127.0.0.1:8787/mcp`. Keep `make play` running.
+No separate agent process, model key or second game login is needed. For clients that
+accept an MCP server map, the configuration is
 
-## Planned Architecture
-- Frontend: React + Tailwind + shadcn/ui.
-- Backend: Go service managing Telnet session, parser pipeline, and AI orchestration.
-- Realtime transport: WebSocket between frontend and backend.
-- Upstream protocol: Telnet TCP to Arda MUD with explicit negotiation handling and prompt-without-newline support.
-- State store: SQLite for parsed state and event persistence.
-- SQLite runtime policy: WAL mode + controlled writes for predictable concurrency.
-- AI provider: OpenRouter with strict JSON decision contracts.
-- API contract: OpenAPI v0 as source of truth.
-- Client/docs generation: Orval from OpenAPI.
+```json
+{
+  "mcpServers": {
+    "arda": { "url": "http://127.0.0.1:8787/mcp" }
+  }
+}
+```
 
-## AI Modes (Planned)
-1. Auto-Suggest Mode (MVP): context-aware action suggestions on new text updates with debounce and stale-response suppression.
-2. Background LLM Mode: periodic state/map analysis without suggestion spam.
-3. Autopilot Mode: goal-driven execution loop with explicit safety boundaries.
-4. Macro System: replay successful command chains without extra LLM calls.
+Log in through the browser yourself. Then ask the agent to read the room or take a
+specific action. The MCP client receives game output when it reads the session.
+Browser commands are never copied to MCP. The browser shows agent commands with an
+`MCP ›` prefix. The game itself may echo text.
 
-## Documentation Map
-- Detailed iterative planning: `plan.md`
-- High-level milestones and phase outcomes: `docs/roadmap.md`
-- Agent conventions and coding behavior: `AGENTS.md`
-- Phase task files for AI execution: `plan/plan-*.md`
+| Tool | Input and behavior |
+| --- | --- |
+| `arda_read` | `{}` returns status, recent plain text, a cursor and any parsed state. Use `{"after":3,"wait_ms":10000,"quiet_ms":300}` to gather a burst of new output. Add `"min_prompts":1` to wait for a game prompt. |
+| `arda_connect` | `{}` opens the configured MUD when disconnected. Skip this if the player is connected. |
+| `arda_send` | `{"session_id":"…","command":"с с в","wait_ms":8000}` queues three steps and collects output. For distinct lines use `"commands":["очки","эффекты"]` instead of `command`. Omit `wait_ms` to return as soon as the queue accepts the input. |
+| `arda_disconnect` | `{"session_id":"…"}` closes the shared game connection and discards pending commands. |
 
-Consistency rule:
-- `plan.md` holds detailed operational defaults and task slicing.
-- `docs/roadmap.md` stays high-level and phase-oriented.
-- `README.md` remains onboarding-focused.
-- When scope or milestone sequencing changes, update all three in the same pass.
+Use the current `session_id` from `arda_read`. A stale ID is rejected. A cursor
+identifies a block of output, which can include unsolicited messages. If
+`truncated` is true, some history is unavailable. Read the available text before
+acting. Never infer success from queue acceptance.
 
-## Testing Strategy (Current)
-- Balanced approach:
-  - Unit tests for decoder/parser/queue behavior.
-  - Integration tests for WebSocket gateway flow with simulated Telnet upstream.
-  - Golden parser fixtures for CP1251/ANSI/Telnet negotiation edge cases.
+Both tools accept a total wait of up to 30 seconds. A waiting send looks for
+one prompt per queued line and up to 300 ms of quiet. `queued` counts accepted
+lines. `prompt_count` can include ambient messages, so check the text before
+acting. If `timed_out` is true, keep the partial result and call `arda_read`
+with its cursor as `after`. Never repeat the send to recover a missing reply.
+In Russian prompts, `state.prompt.exp` is the XP remaining until the next level.
 
-## MVP Operational Defaults (Current)
-- Queue: 500ms send interval, max depth 20, reject new when full.
-- Reconnect policy: no automatic replay of unsent queued commands after reconnect.
-- Suggestion freshness: short debounce window and stale-response discard.
-- Temporary UI trigger policy: substring match against ANSI-stripped terminal output, then enqueue matched trigger `actions` sequentially.
-- Logging policy: request completion logs include `request_id`, method/path, HTTP status, bytes, and latency; internal handler failures log root cause before returning generic `INTERNAL_ERROR`.
+## Local development
 
-## Milestone Outline
-- M1: Playable Gateway + Suggestions.
-- M2: Reliable State + Background LLM.
-- M3: Autopilot (Safety-First).
-- M4: Macro System.
+- `make test` runs Go race tests, Vitest, TypeScript and the production UI build.
+  Go's race detector requires CGO and a C compiler.
+- For hot reload run `make run-backend` and `make dev-frontend` in separate shells.
+  Open [Vite](http://127.0.0.1:5173/). The proxy forwards HTTP and WebSocket traffic.
+- Edit the [OpenAPI contract](api/openapi/gateway.v0.yaml) before HTTP or event
+  changes. Run `make api-generate` and include generated files in the change.
+- [Health](http://127.0.0.1:8787/api/v0/health) checks the local server.
+  [Metrics](http://127.0.0.1:8787/metrics) include queue depth, failed writes and drops.
 
-See `docs/roadmap.md` for high-level outcomes and `plan.md` for concrete defaults, acceptance criteria, and task slicing.
+The Make targets inherit shell variables. They deliberately ignore old local
+`.env` files, which can contain credentials or a wildcard bind address. See
+[defaults](.env.example) and [Go configuration](backend/internal/config/config.go).
+For example, `MUD_HOST=127.0.0.1 MUD_PORT=7000 make play` connects to a test server.
+If you change `APP_PORT`, adjust the MCP URL and Vite's `VITE_API_PROXY_TARGET`.
 
-## Developer Learning Context
-This project is also a Go learning journey.
+The default MUD is `86.110.194.3:7000`. SQLite saves parsed state at
+`backend/tmp/gateway.sqlite` relative to the repository root. Use
+`APP_SQLITE_PATH=:memory:` for an ephemeral run. Raw terminal history stays in memory.
+The older OpenRouter suggestion API is dormant by default. Enabling it with both
+`APP_ENABLE_SUGGESTIONS=1` and `APP_OPENROUTER_API_KEY` sends game output and
+parsed context to the provider. The current browser UI does not use that API.
 
-Agent work in this repo should:
-- explain Go idioms and concurrency decisions,
-- avoid black-box edits,
-- highlight reusable “aha” patterns after coding tasks.
+## Project notes
 
-## Toolchain Baseline
-- Go: `1.22.x`
-- Node.js: `22.x`
-- npm: `10.x` (bundled with Node 22)
-- Docker Engine + Docker Compose v2
-
-## Local Setup
-1. Copy environment defaults (already committed for bootstrap): `.env`
-2. Backend check:
-   - `cd backend && go test ./...`
-3. Frontend install:
-   - `cd frontend && npm install`
-4. Generate API client:
-   - `cd frontend && npm run api:generate`
-5. Run local stack:
-   - Backend: `make run-backend`
-   - Frontend: `make dev-frontend`
-   - Docker parity: `make docker-up`
-
-## Repository Layout (Bootstrap)
-- `backend/`: Go service and testdata fixtures.
-- `frontend/`: React/Vite UI shell + Orval generation config.
-- `api/openapi/`: OpenAPI source of truth (`gateway.v0.yaml`).
-- `plan/`: Phase-by-phase execution plans for AI agents.
-- `infra/docker/`: Docker orchestration notes and future overrides.
-- `scripts/`: bootstrap and automation helpers.
+- [Runtime decisions and acceptance checks](plan.md)
+- [Current scope and deferred work](docs/roadmap.md)
+- [Russian game vocabulary and historical notes](docs/arda.md)
+- [Shared contributor instructions](AGENTS.md)

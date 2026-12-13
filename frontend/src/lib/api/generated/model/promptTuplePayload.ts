@@ -14,5 +14,6 @@ export interface PromptTuplePayload {
   ma_max: number;
   mv_current: number;
   mv_max: number;
+  /** Final prompt counter. Russian оп reports experience remaining until the next level. */
   exp: number;
 }

@@ -12,7 +12,7 @@ func (r *Router) handleStateSnapshot(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if !found {
+	if !found || snapshot.SessionID != r.manager.Status().SessionID {
 		writeSuccess(r.logger, w, http.StatusOK, requestID, map[string]any{})
 		return
 	}

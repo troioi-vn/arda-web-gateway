@@ -33,7 +33,7 @@ func TestContractSessionStatusEnvelope(t *testing.T) {
 	t.Parallel()
 
 	handler := newContractTestHandler(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v0/session/status", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v0/session/status", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -66,7 +66,7 @@ func TestContractSessionConnectInvalidRequestError(t *testing.T) {
 	t.Parallel()
 
 	handler := newContractTestHandler(t)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/session/connect", nil)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v0/session/connect", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -100,7 +100,7 @@ func TestContractStateSnapshotEmptyShape(t *testing.T) {
 	t.Parallel()
 
 	handler := newContractTestHandler(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v0/state/snapshot", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v0/state/snapshot", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -122,7 +122,7 @@ func TestContractSuggestionsLatestEmptyShape(t *testing.T) {
 	t.Parallel()
 
 	handler := newContractTestHandler(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v0/suggestions/latest", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v0/suggestions/latest", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 

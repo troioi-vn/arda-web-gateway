@@ -11,6 +11,10 @@ import (
 const defaultShutdownTimeout = 10 * time.Second
 
 type Config struct {
+	MUDHost            string
+	MUDPort            int
+	StaticDir          string
+	EnableSuggestions  bool
 	Host               string
 	Port               string
 	BuildVersion       string
@@ -28,8 +32,12 @@ type Config struct {
 
 func Load() Config {
 	return Config{
-		Host:               getenv("APP_HOST", "0.0.0.0"),
-		Port:               getenv("APP_PORT", "8080"),
+		MUDHost:            getenv("MUD_HOST", "86.110.194.3"),
+		MUDPort:            getenvInt("MUD_PORT", 7000),
+		StaticDir:          os.Getenv("APP_STATIC_DIR"),
+		EnableSuggestions:  os.Getenv("APP_ENABLE_SUGGESTIONS") == "1",
+		Host:               getenv("APP_HOST", "127.0.0.1"),
+		Port:               getenv("APP_PORT", "8787"),
 		BuildVersion:       getenv("APP_BUILD_VERSION", "dev"),
 		BuildCommit:        getenv("APP_BUILD_COMMIT", "local"),
 		QueueSendInterval:  getenvDuration("APP_QUEUE_SEND_INTERVAL", 500*time.Millisecond),

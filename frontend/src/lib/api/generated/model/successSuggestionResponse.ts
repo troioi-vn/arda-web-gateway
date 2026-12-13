@@ -6,10 +6,10 @@
 
  * OpenAPI spec version: 0.1.0
  */
-import type { SuggestionPayloadOrEmpty } from './suggestionPayloadOrEmpty';
+import type { SuggestionLatestPayload } from './suggestionLatestPayload';
 import type { Meta } from './meta';
 
 export interface SuccessSuggestionResponse {
-  data: SuggestionPayloadOrEmpty;
+  data: SuggestionLatestPayload;
   meta: Meta;
 }

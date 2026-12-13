@@ -5,7 +5,7 @@ info:
   description: >
     MVP HTTP contract for Arda Web Gateway. WebSocket remains primary for live terminal events.
 servers:
-  - url: http://localhost:8080
+  - url: http://127.0.0.1:8787
 paths:
   /api/v0/ws/terminal:
     get:
@@ -14,7 +14,7 @@ paths:
       description: >
         Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and
         terminal output payloads using schemas under `components.schemas`.
-        First message after connect is `session.status` so the frontend can hydrate queue/session metadata.
+        First message is `session.status` with recent output in text. Later status events update metadata only.
       responses:
         "101":
           description: Switching Protocols (WebSocket upgrade successful)
@@ -122,7 +122,8 @@ paths:
   /api/v0/commands/enqueue:
     post:
       operationId: postCommandsEnqueue
-      summary: Enqueue user command
+      summary: Queue a line or a space-separated route in order
+      description: A route must fit in the remaining queue slots. Rejection queues no steps.
       requestBody:
         required: true
         content:
@@ -233,14 +234,12 @@ components:
           type: string
     SessionConnectRequest:
       type: object
-      required: [host, port]
+      description: Send {} for the configured MUD. Explicit host and port must match the configured target.
       properties:
         host:
           type: string
         port:
           type: integer
-        credential_alias:
-          type: string
     SessionStatusPayload:
       type: object
       required: [session_id, connected, queue_depth, queue_max]
@@ -354,12 +353,21 @@ components:
           type: integer
         exp:
           type: integer
+          description: Final prompt counter. Russian оп reports experience remaining until the next level.
     EnqueueCommandRequest:
       type: object
       required: [command]
       properties:
         command:
           type: string
+          maxLength: 512
+          description: One Windows-1251 line without control characters. Empty sends Enter. A line containing only directions such as "с с в" queues one step per direction.
+        literal:
+          type: boolean
+          description: Send as a single line even if it resembles a route. Always use for hidden input.
+        session_id:
+          type: string
+          description: Reject if the active session has changed.
     EnqueuePayload:
       type: object
       required: [accepted, queue_depth, queue_max]
@@ -391,6 +399,12 @@ components:
           enum: [session.status]
         session_id:
           type: string
+        text:
+          type: string
+          description: Recent output, only on subscription.
+        private_input:
+          type: boolean
+          description: Telnet server has requested hidden input.
         connected:
           type: boolean
         queue_depth:
@@ -503,7 +517,7 @@ components:
       example:
         event: queue.accepted
         session_id: s-1
-        text: look
+        text: command queued
         queue_depth: 1
         queue_max: 20
         timestamp: "2026-03-02T11:12:16.000000000Z"
@@ -557,7 +571,7 @@ components:
       example:
         event: queue.send_failed
         session_id: s-1
-        text: look
+        text: command send failed
         queue_depth: 1
         queue_max: 20
         timestamp: "2026-03-02T11:12:18.000000000Z"

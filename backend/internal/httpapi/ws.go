@@ -1,78 +1,57 @@
 package httpapi
 
 import (
-	"bufio"
-	"fmt"
 	"net/http"
-	"strings"
+	"time"
 
-	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
+	"github.com/gorilla/websocket"
 )
 
 func (r *Router) handleTerminalWS(w http.ResponseWriter, req *http.Request) {
-	if !headerContainsToken(req.Header, "Connection", "upgrade") || !headerContainsToken(req.Header, "Upgrade", "websocket") {
-		requestID := r.requestID(req)
-		writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", "websocket upgrade required", nil)
+	if !websocket.IsWebSocketUpgrade(req) {
+		writeError(r.logger, w, http.StatusBadRequest, r.requestID(req), "INVALID_REQUEST", "websocket upgrade required", nil)
 		return
 	}
-
-	key := strings.TrimSpace(req.Header.Get("Sec-WebSocket-Key"))
-	if key == "" {
-		requestID := r.requestID(req)
-		writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", "missing Sec-WebSocket-Key", nil)
-		return
-	}
-
-	hijacker, ok := w.(http.Hijacker)
-	if !ok {
-		requestID := r.requestID(req)
-		r.logger.Error("websocket upgrade unsupported", "request_id", requestID)
-		writeError(r.logger, w, http.StatusInternalServerError, requestID, "INTERNAL_ERROR", "websocket upgrade unsupported", nil)
-		return
-	}
-
-	netConn, rw, err := hijacker.Hijack()
+	upgrader := websocket.Upgrader{}
+	conn, err := upgrader.Upgrade(w, req, nil)
 	if err != nil {
-		r.logger.Warn("websocket hijack failed", "error", err.Error())
 		return
 	}
-
-	if err := writeUpgradeResponse(rw, key); err != nil {
-		r.logger.Warn("websocket upgrade response failed", "error", err.Error())
-		_ = netConn.Close()
-		return
-	}
-
-	client := r.manager.Hub().Add(netConn)
-	r.manager.Hub().Broadcast(r.manager.BuildStatusEvent())
-
-	defer func() {
-		r.manager.Hub().Remove(client)
+	defer conn.Close()
+	events, unsubscribe := r.manager.Subscribe()
+	defer unsubscribe()
+	conn.SetReadLimit(1024)
+	// A reader is required even on an output-only socket to process pongs and close frames.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		refresh := func(string) error { return conn.SetReadDeadline(time.Now().Add(90 * time.Second)) }
+		conn.SetPongHandler(refresh)
+		_ = refresh("")
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				return
+			}
+		}
 	}()
-
-	r.manager.Hub().ReadLoop(client)
-}
-
-func writeUpgradeResponse(rw *bufio.ReadWriter, key string) error {
-	response := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\n"+
-		"Upgrade: websocket\r\n"+
-		"Connection: Upgrade\r\n"+
-		"Sec-WebSocket-Accept: %s\r\n"+
-		"\r\n", gateway.WebsocketAcceptKey(key))
-
-	if _, err := rw.WriteString(response); err != nil {
-		return err
-	}
-
-	return rw.Flush()
-}
-
-func headerContainsToken(header http.Header, key, want string) bool {
-	value := strings.ToLower(header.Get(key))
-	for _, part := range strings.Split(value, ",") {
-		if strings.TrimSpace(part) == want {
-			return true
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ping.C:
+			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+				return
+			}
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if conn.WriteJSON(event) != nil {
+				return
+			}
 		}
 	}
-	return false
 }

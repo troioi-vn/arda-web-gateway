@@ -18,6 +18,7 @@ import type {
   SuccessHealthResponse,
   SuccessSessionStatusResponse,
   SuccessStateSnapshotResponse,
+  SuccessSuggestionCancelResponse,
   SuccessSuggestionResponse,
   UpstreamUnavailableErrorResponse
 } from './model';
@@ -32,7 +33,7 @@ export type HTTPStatusCode5xx = 500 | 501 | 502 | 503 | 504 | 505 | 507 | 511;
 export type HTTPStatusCodes = HTTPStatusCode1xx | HTTPStatusCode2xx | HTTPStatusCode3xx | HTTPStatusCode4xx | HTTPStatusCode5xx;
 
 /**
- * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. First message after connect is `session.status` so the frontend can hydrate queue/session metadata.
+ * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. First message is `session.status` with recent output in text. Later status events update metadata only.
 
  * @summary Upgrade to terminal WebSocket stream
  */
@@ -50,7 +51,7 @@ export type getTerminalWebsocketResponseDefault = {
   data: ErrorEnvelopeResponse
   status: Exclude<HTTPStatusCodes, 101 | 400>
 }
-    
+
 ;
 export type getTerminalWebsocketResponseError = (getTerminalWebsocketResponse101 | getTerminalWebsocketResponse400 | getTerminalWebsocketResponseDefault) & {
   headers: Headers;
@@ -61,24 +62,24 @@ export type getTerminalWebsocketResponse = (getTerminalWebsocketResponseError)
 export const getGetTerminalWebsocketUrl = () => {
 
 
-  
+
 
   return `/api/v0/ws/terminal`
 }
 
 export const getTerminalWebsocket = async ( options?: RequestInit): Promise<getTerminalWebsocketResponse> => {
-  
+
   const res = await fetch(getGetTerminalWebsocketUrl(),
-  {      
+  {
     ...options,
     method: 'GET'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: getTerminalWebsocketResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getTerminalWebsocketResponse
 }
@@ -92,7 +93,7 @@ export type getHealthResponse200 = {
   data: SuccessHealthResponse
   status: 200
 }
-    
+
 export type getHealthResponseSuccess = (getHealthResponse200) & {
   headers: Headers;
 };
@@ -103,24 +104,24 @@ export type getHealthResponse = (getHealthResponseSuccess)
 export const getGetHealthUrl = () => {
 
 
-  
+
 
   return `/api/v0/health`
 }
 
 export const getHealth = async ( options?: RequestInit): Promise<getHealthResponse> => {
-  
+
   const res = await fetch(getGetHealthUrl(),
-  {      
+  {
     ...options,
     method: 'GET'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: getHealthResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getHealthResponse
 }
@@ -154,7 +155,7 @@ export type postSessionConnectResponse502 = {
   data: UpstreamUnavailableErrorResponse
   status: 502
 }
-    
+
 export type postSessionConnectResponseSuccess = (postSessionConnectResponse200) & {
   headers: Headers;
 };
@@ -167,15 +168,15 @@ export type postSessionConnectResponse = (postSessionConnectResponseSuccess | po
 export const getPostSessionConnectUrl = () => {
 
 
-  
+
 
   return `/api/v0/session/connect`
 }
 
 export const postSessionConnect = async (sessionConnectRequest: SessionConnectRequest, options?: RequestInit): Promise<postSessionConnectResponse> => {
-  
+
   const res = await fetch(getPostSessionConnectUrl(),
-  {      
+  {
     ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
@@ -185,7 +186,7 @@ export const postSessionConnect = async (sessionConnectRequest: SessionConnectRe
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: postSessionConnectResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as postSessionConnectResponse
 }
@@ -209,7 +210,7 @@ export type postSessionDisconnectResponse500 = {
   data: InternalErrorResponse
   status: 500
 }
-    
+
 export type postSessionDisconnectResponseSuccess = (postSessionDisconnectResponse200) & {
   headers: Headers;
 };
@@ -222,24 +223,24 @@ export type postSessionDisconnectResponse = (postSessionDisconnectResponseSucces
 export const getPostSessionDisconnectUrl = () => {
 
 
-  
+
 
   return `/api/v0/session/disconnect`
 }
 
 export const postSessionDisconnect = async ( options?: RequestInit): Promise<postSessionDisconnectResponse> => {
-  
+
   const res = await fetch(getPostSessionDisconnectUrl(),
-  {      
+  {
     ...options,
     method: 'POST'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: postSessionDisconnectResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as postSessionDisconnectResponse
 }
@@ -253,7 +254,7 @@ export type getSessionStatusResponse200 = {
   data: SuccessSessionStatusResponse
   status: 200
 }
-    
+
 export type getSessionStatusResponseSuccess = (getSessionStatusResponse200) & {
   headers: Headers;
 };
@@ -264,24 +265,24 @@ export type getSessionStatusResponse = (getSessionStatusResponseSuccess)
 export const getGetSessionStatusUrl = () => {
 
 
-  
+
 
   return `/api/v0/session/status`
 }
 
 export const getSessionStatus = async ( options?: RequestInit): Promise<getSessionStatusResponse> => {
-  
+
   const res = await fetch(getGetSessionStatusUrl(),
-  {      
+  {
     ...options,
     method: 'GET'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: getSessionStatusResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getSessionStatusResponse
 }
@@ -300,7 +301,7 @@ export type getStateSnapshotResponse500 = {
   data: InternalErrorResponse
   status: 500
 }
-    
+
 export type getStateSnapshotResponseSuccess = (getStateSnapshotResponse200) & {
   headers: Headers;
 };
@@ -313,24 +314,24 @@ export type getStateSnapshotResponse = (getStateSnapshotResponseSuccess | getSta
 export const getGetStateSnapshotUrl = () => {
 
 
-  
+
 
   return `/api/v0/state/snapshot`
 }
 
 export const getStateSnapshot = async ( options?: RequestInit): Promise<getStateSnapshotResponse> => {
-  
+
   const res = await fetch(getGetStateSnapshotUrl(),
-  {      
+  {
     ...options,
     method: 'GET'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: getStateSnapshotResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getStateSnapshotResponse
 }
@@ -338,13 +339,13 @@ export const getStateSnapshot = async ( options?: RequestInit): Promise<getState
 
 
 /**
- * @summary Latest valid suggestion set
+ * @summary Latest suggestion payload and runtime status
  */
 export type getSuggestionsLatestResponse200 = {
   data: SuccessSuggestionResponse
   status: 200
 }
-    
+
 export type getSuggestionsLatestResponseSuccess = (getSuggestionsLatestResponse200) & {
   headers: Headers;
 };
@@ -355,24 +356,24 @@ export type getSuggestionsLatestResponse = (getSuggestionsLatestResponseSuccess)
 export const getGetSuggestionsLatestUrl = () => {
 
 
-  
+
 
   return `/api/v0/suggestions/latest`
 }
 
 export const getSuggestionsLatest = async ( options?: RequestInit): Promise<getSuggestionsLatestResponse> => {
-  
+
   const res = await fetch(getGetSuggestionsLatestUrl(),
-  {      
+  {
     ...options,
     method: 'GET'
-    
-    
+
+
   }
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: getSuggestionsLatestResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getSuggestionsLatestResponse
 }
@@ -380,7 +381,50 @@ export const getSuggestionsLatest = async ( options?: RequestInit): Promise<getS
 
 
 /**
- * @summary Enqueue user command
+ * @summary Cancel all in-flight suggestion requests
+ */
+export type postSuggestionsCancelResponse200 = {
+  data: SuccessSuggestionCancelResponse
+  status: 200
+}
+
+export type postSuggestionsCancelResponseSuccess = (postSuggestionsCancelResponse200) & {
+  headers: Headers;
+};
+;
+
+export type postSuggestionsCancelResponse = (postSuggestionsCancelResponseSuccess)
+
+export const getPostSuggestionsCancelUrl = () => {
+
+
+
+
+  return `/api/v0/suggestions/cancel`
+}
+
+export const postSuggestionsCancel = async ( options?: RequestInit): Promise<postSuggestionsCancelResponse> => {
+
+  const res = await fetch(getPostSuggestionsCancelUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: postSuggestionsCancelResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as postSuggestionsCancelResponse
+}
+
+
+
+/**
+ * A route must fit in the remaining queue slots. Rejection queues no steps.
+ * @summary Queue a line or a space-separated route in order
  */
 export type postCommandsEnqueueResponse200 = {
   data: SuccessEnqueueResponse
@@ -391,7 +435,7 @@ export type postCommandsEnqueueResponseDefault = {
   data: ErrorEnvelopeResponse
   status: Exclude<HTTPStatusCodes, 200>
 }
-    
+
 export type postCommandsEnqueueResponseSuccess = (postCommandsEnqueueResponse200) & {
   headers: Headers;
 };
@@ -404,15 +448,15 @@ export type postCommandsEnqueueResponse = (postCommandsEnqueueResponseSuccess | 
 export const getPostCommandsEnqueueUrl = () => {
 
 
-  
+
 
   return `/api/v0/commands/enqueue`
 }
 
 export const postCommandsEnqueue = async (enqueueCommandRequest: EnqueueCommandRequest, options?: RequestInit): Promise<postCommandsEnqueueResponse> => {
-  
+
   const res = await fetch(getPostCommandsEnqueueUrl(),
-  {      
+  {
     ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
@@ -422,7 +466,7 @@ export const postCommandsEnqueue = async (enqueueCommandRequest: EnqueueCommandR
 )
 
   const body = [204, 205, 304].includes(res.status) ? null : await res.text();
-  
+
   const data: postCommandsEnqueueResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as postCommandsEnqueueResponse
 }
