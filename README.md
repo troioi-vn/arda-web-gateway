@@ -165,6 +165,9 @@ webroot certificate already installed, run `scripts/apply.sh SSH_TARGET DOMAIN`
 from a clean checkout. This tests and builds locally, deploys to
 `/opt/arda-web-gateway`, installs the [service](deploy/arda-web-gateway.service)
 and [vhost](deploy/nginx.conf), and checks the deployed commit over HTTPS.
+To count page views in your own Umami, set `UMAMI_ORIGIN` and `UMAMI_WEBSITE_ID`
+for that command. Without them the page loads no third-party scripts. Leave
+session replay off, because players type passwords here.
 Reserve loopback port 8787 and the domain's NGINX file for this service.
 Health checks identify the running build. They do not dial the game.
 

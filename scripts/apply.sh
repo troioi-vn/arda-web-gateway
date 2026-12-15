@@ -7,6 +7,13 @@ cd "$(dirname "$0")/.."
 target=${1:?usage: scripts/apply.sh SSH_TARGET DOMAIN}
 domain=${2:?domain required}
 [[ $domain =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && $domain != *..* ]] || exit 2
+# Optional Umami page views. Unset, the page loads nothing from other origins.
+umami_origin=${UMAMI_ORIGIN:-}
+umami_id=${UMAMI_WEBSITE_ID:-}
+if [[ -n $umami_origin$umami_id ]]; then
+    [[ $umami_origin =~ ^https://[a-z0-9.-]+$ && $umami_id =~ ^[0-9a-f-]{36}$ ]] || {
+        echo 'Set both UMAMI_ORIGIN (https://host) and UMAMI_WEBSITE_ID (UUID)' >&2; exit 2; }
+fi
 [[ -z $(git status --porcelain) ]] || { echo 'Commit changes before building' >&2; exit 1; }
 sha=$(git rev-parse HEAD)
 stage=$(mktemp -d)
@@ -15,7 +22,12 @@ make test
 (cd backend && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$stage/gateway" ./cmd/gateway)
 cp -R frontend/dist "$stage/dist"
 cp deploy/arda-web-gateway.service "$stage/"
-sed "s/__DOMAIN__/$domain/g" deploy/nginx.conf > "$stage/nginx.conf"
+if [[ -n $umami_id ]]; then
+    tag="<script defer src=\"$umami_origin/script.js\" data-website-id=\"$umami_id\" data-domains=\"$domain\"></script>"
+    sed -i "s|</head>|$tag</head>|" "$stage/dist/index.html"
+    grep -qF "$tag" "$stage/dist/index.html"
+fi
+sed "s/__DOMAIN__/$domain/g; s|__ANALYTICS__|${umami_origin:+ $umami_origin}|g" deploy/nginx.conf > "$stage/nginx.conf"
 cat > "$stage/public.env" <<ENV
 APP_HOST=127.0.0.1
 APP_PORT=8787
