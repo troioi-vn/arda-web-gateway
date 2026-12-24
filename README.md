@@ -76,9 +76,9 @@ a client you trust. Check `справка законы` and `справка бо
 
 | Tool | Input and behavior |
 | --- | --- |
-| `arda_read` | `{}` returns status, recent plain text, a cursor and any parsed state. Use `{"after":3,"wait_ms":10000,"quiet_ms":300}` to gather a burst of new output. Add `"min_prompts":1` to wait for a game prompt. |
+| `arda_read` | `{}` returns status, recent plain text, a cursor and any parsed state. Use `{"after":3,"wait_ms":10000,"quiet_ms":300}` to gather a burst of new output. Add `"min_prompts":1` to wait for a game prompt, or `until` to [wake on an event](#wake-on-an-event). |
 | `arda_connect` | `{}` opens the configured MUD when disconnected. Skip this if the player is connected. |
-| `arda_send` | `{"session_id":"…","command":"с с в","wait_ms":8000}` queues three steps and collects output. For distinct lines use `"commands":["очки","эффекты"]` instead of `command`. Omit `wait_ms` to return as soon as the queue accepts the input. |
+| `arda_send` | `{"session_id":"…","command":"с с в","wait_ms":8000}` queues three steps and collects output. For distinct lines use `"commands":["очки","эффекты"]` instead of `command`. Omit `wait_ms` to return as soon as the queue accepts the input. Add `stop_on` to [stop a batch early](#stop-a-batch-early). |
 | `arda_disconnect` | `{"session_id":"…"}` closes the shared game connection and discards pending commands. |
 
 Use the current `session_id` from `arda_read`. A stale ID is rejected. A cursor
@@ -94,6 +94,59 @@ with its cursor as `after`. Never repeat the send to recover a missing reply.
 In Russian prompts, `state.prompt.exp` is the XP remaining until the next level.
 The gateway doesn’t echo your browser input to MCP. The game itself may echo text.
 
+#### Wake on an event
+
+```json
+{"after": 412, "wait_ms": 30000, "until": {"hp_at_least": 120, "hp_drops": true, "fight_starts": true}}
+```
+
+`arda_read` returns as soon as one of these happens: `hp_below`, `hp_at_least` or
+`mv_at_least` with a number, `hp_drops`, `fight_starts`, `fight_ends` or
+`incapacitated` with `true`. A disconnect always ends the wait. `wake.reasons` names
+the condition and `wake.detail` quotes the game line or prompt. When the time runs
+out first, `wake` is absent and `timed_out` is true.
+
+- Pass the last cursor as `after`. Output since then counts, so an attack between
+  two calls still wakes you. Without `after` only new output counts.
+- A condition that already holds returns at once with `already_true`. That includes
+  `fight_ends` when there is no fight. `hp_drops` needs a new prompt with less health.
+- `quiet_ms` keeps collecting for a moment after the event. Leave it out to return
+  immediately. `min_prompts` cannot be combined with `until`.
+
+#### Stop a batch early
+
+```json
+{"session_id": "…", "command": "с с в", "stop_on": {"fight_starts": true, "move_blocked": true, "hp_below": 50}}
+```
+
+With `stop_on`, each line waits for the game to answer the previous one. The other
+conditions are `fight_ends`, `too_tired` and `target_gone`. Losing consciousness always stops
+the batch, so `"stop_on": {}` is useful too. `move_blocked` covers a missing or
+closed exit, exhaustion and a character who isn't standing.
+
+`batch` reports `completed`, `reasons`, `sent` and `dropped`. If `reply_pending` is
+true, the last sent line has no recognized answer yet. Check the text and never
+resend it blindly. Your own browser commands go straight past a waiting batch.
+
+- If you are already in a fight, or already below `hp_below`, nothing is sent.
+- The batch stops with `reply_timeout` when an answer takes over 10 seconds, or
+  when it starts with a blank line and so looks like an ambient message. `очки` is
+  recognized. Send any other command like that separately.
+- `wait_ms` defaults to 30000 here. When it runs out, unsent lines are dropped.
+  Only one such batch runs at a time.
+
+#### Read the state
+
+`state.position` is `standing`, `resting`, `sleeping`, `fighting`, `unconscious` or
+`unknown`. `state.fight` has the opponent and its condition, in the game's own words.
+`state.room` has `exits` with a `closed` flag and `contents` with a `count` per line.
+A line is marked `creature` or `item` when its ANSI color says so. An unmarked line
+can also be an event that arrived with the room.
+
+The room is a snapshot taken at `seen_at`. `stale` turns true after a creature comes
+or goes, a door moves, a fight ends or you flee, and `changes` quotes the latest
+arrivals, departures and door changes. False doesn't prove that nothing changed. `смотреть` takes a fresh one.
+
 </details>
 
 ## Under the hood
@@ -108,7 +161,7 @@ over WebSocket. The Go gateway owns the Telnet socket.
 - **One queue for you and your agent.** Type `с с в` to go north, north, east.
   The [queue](backend/internal/gateway/queue.go) accepts a route only if every
   step fits. It sends one line every 500 ms. A blocked exit won't cancel
-  the remaining steps.
+  the remaining steps unless an MCP batch asks for that with `stop_on`.
 - **A prompt can end without a newline.** A [bounded transcript](backend/internal/gateway/hub.go)
   lets a reconnecting tab catch up and an agent wait for more text without
   repeating a command. The [parser](backend/internal/state/parser.go) makes

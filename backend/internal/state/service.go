@@ -53,9 +53,14 @@ func (s *Service) Ingest(sessionID, text string) error {
 }
 
 func (s *Service) Snapshot() (Snapshot, bool, error) {
+	s.ingestMu.Lock()
+	defer s.ingestMu.Unlock()
 	snapshot, found, err := s.store.GetLatest()
 	if err != nil {
 		return Snapshot{}, false, fmt.Errorf("load latest state snapshot: %w", err)
+	}
+	if found && snapshot.SessionID == s.sessionID {
+		s.parser.describe(&snapshot)
 	}
 	return snapshot, found, nil
 }

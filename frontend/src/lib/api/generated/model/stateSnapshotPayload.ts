@@ -8,6 +8,9 @@
  */
 import type { PromptTuplePayload } from './promptTuplePayload';
 import type { StateSnapshotPayloadEquipment } from './stateSnapshotPayloadEquipment';
+import type { StateSnapshotPayloadPosition } from './stateSnapshotPayloadPosition';
+import type { FightPayload } from './fightPayload';
+import type { RoomPayload } from './roomPayload';
 
 export interface StateSnapshotPayload {
   location?: string;
@@ -15,4 +18,8 @@ export interface StateSnapshotPayload {
   status_tags?: string[];
   equipment?: StateSnapshotPayloadEquipment;
   updated_at?: string;
+  /** Best guess from recognized lines and the prompt. */
+  position?: StateSnapshotPayloadPosition;
+  fight?: FightPayload;
+  room?: RoomPayload;
 }

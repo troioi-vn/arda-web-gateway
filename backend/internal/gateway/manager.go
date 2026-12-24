@@ -135,6 +135,14 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 			_ = conn.Close()
 		}
 	})
+	q.onSend = func(t *Ticket) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.session.conn == conn {
+			t.cursor = m.output.cursor
+			m.output.sent(t)
+		}
+	}
 	m.session = session{id: id, conn: conn, queue: q, lastActivity: time.Now().UTC()}
 	m.output.reset()
 	q.Start()
@@ -190,8 +198,9 @@ func (m *Manager) statusLocked() Status {
 // Receipt records the cursor before any response can reach the transcript.
 type Receipt struct {
 	Status
-	Cursor int64
-	Queued int
+	Cursor  int64
+	Queued  int
+	Tickets []*Ticket
 }
 
 func (m *Manager) EnqueueBrowser(expected, command string, literal bool) (Status, error) {
@@ -204,6 +213,31 @@ func (m *Manager) EnqueueAgent(expected string, lines []string) (Receipt, error)
 		return Receipt{}, ErrSessionNotConnected
 	}
 	return m.enqueue(expected, lines, true, false)
+}
+
+// PlanAgent validates a batch and expands its routes without queueing anything.
+func (m *Manager) PlanAgent(expected string, lines []string) ([]string, Receipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if expected == "" {
+		return nil, Receipt{}, ErrSessionNotConnected
+	}
+	commands, receipt, err := m.planLocked(expected, lines, true, false)
+	if err == nil && len(commands) > m.queueMaxDepth {
+		err = ErrQueueFull
+	}
+	return commands, receipt, err
+}
+
+// Withdraw removes a line that has not been sent and tells the tabs.
+func (m *Manager) Withdraw(sessionID string, t *Ticket) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session.id != sessionID || m.session.queue == nil || !m.session.queue.Withdraw(t) {
+		return false
+	}
+	m.publishLocked("session.status", "")
+	return true
 }
 
 func route(line string) []string {
@@ -222,27 +256,25 @@ func route(line string) []string {
 	return []string{line}
 }
 
-func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool) (Receipt, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal bool) ([]string, Receipt, error) {
 	s := &m.session
 	receipt := Receipt{Status: m.statusLocked(), Cursor: m.output.cursor}
 	if s.conn == nil || expected != "" && expected != s.id {
-		return receipt, ErrSessionNotConnected
+		return nil, receipt, ErrSessionNotConnected
 	}
 	if fromMCP && s.privateInput {
-		return receipt, ErrPrivateInput
+		return nil, receipt, ErrPrivateInput
 	}
 	if len(lines) == 0 {
-		return receipt, ErrInvalidCommand
+		return nil, receipt, ErrInvalidCommand
 	}
 	var commands []string
 	for _, line := range lines {
 		if utf8.RuneCountInString(line) > 512 || strings.IndexFunc(line, unicode.IsControl) >= 0 {
-			return receipt, ErrInvalidCommand
+			return nil, receipt, ErrInvalidCommand
 		}
 		if _, err := charmap.Windows1251.NewEncoder().String(line); err != nil {
-			return receipt, ErrInvalidCommand
+			return nil, receipt, ErrInvalidCommand
 		}
 		if literal || s.privateInput {
 			commands = append(commands, line)
@@ -253,7 +285,18 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 			break // The queue rejects the entire oversized batch.
 		}
 	}
-	depth, err := s.queue.Enqueue(commands...)
+	return commands, receipt, nil
+}
+
+func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool) (Receipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	commands, receipt, err := m.planLocked(expected, lines, fromMCP, literal)
+	if err != nil {
+		return receipt, err
+	}
+	s := &m.session
+	tickets, depth, err := s.queue.enqueue(commands)
 	if err != nil {
 		m.publishLocked("queue.rejected", "command rejected: queue full")
 		return receipt, err
@@ -262,6 +305,7 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	receipt.Status = m.statusLocked()
 	receipt.QueueDepth = depth
 	receipt.Queued = len(commands)
+	receipt.Tickets = tickets
 	message := "command queued"
 	if fromMCP {
 		message = "MCP › " + strings.Join(lines, " › ")

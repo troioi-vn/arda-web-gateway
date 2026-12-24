@@ -57,10 +57,30 @@ origins, expire just the closed browser and verify local-only routes are absent.
   disconnects wake all readers. Capture the send cursor under the manager lock
   before enqueueing. A timeout returns partial output without resending.
   Read results contain no gateway-generated command echoes.
+- `until` and `stop_on` only end a wait or drop unsent lines. They never choose
+  or send a command. Both replay the retained transcript through the state parser,
+  starting before the cursor. A prompt split around the cursor still counts, and
+  the parser knows whether a fight was already on.
+- A batch with `stop_on` puts one line at a time in the shared queue, so stopping
+  can't touch anyone else's lines and the player overtakes a waiting batch.
+- A prompt alone doesn't prove an answer, since combat rounds and arrivals have one
+  too. SMAUG starts unsolicited output on a new line, while an answer directly
+  follows the previous prompt. That separated 64 of 65 blocks in a live capture.
+  The exception was `очки`, whose answer begins with a blank line, so its
+  `Сложение :` line identifies it. An answer belongs to the oldest unanswered line,
+  whoever typed it. Match over the whole retained transcript, or lines answered
+  before a batch claim its first answers. When unsure, the batch stops.
+- Room titles are entirely bold white, creatures bold magenta and items bold
+  yellow. Use color first and wording second, since a player can turn ANSI off.
+  Title guesses skip arrivals and restart after a flight from combat.
+- Position, fight and room live in memory. They describe this moment, so storing
+  them would only risk showing old ones. The SQLite schema is unchanged.
 
 **Acceptance.** Connect a real MCP SDK client and a WebSocket to a simulated MUD.
 Move through MCP, verify the browser sees the result, then send a browser command
 and verify the next MCP read. Check stale IDs, reconnect isolation, no duplicate
 output at the same cursor, prompt privacy, dropped slow subscribers, and rejection
-of foreign browser origins. Run the [test suite](README.md#local-development)
+of foreign browser origins. Wake on an event that fell between two reads. Stop a
+batch on each condition and compare the lines the simulated game received with the
+report. Delay an answer behind a combat prompt and check that the batch holds. Run the [test suite](README.md#local-development)
 without contacting a live MUD or model provider.

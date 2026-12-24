@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -13,9 +14,28 @@ var ErrQueueFull = errors.New("command queue is full")
 type SenderFunc func(context.Context, string) error
 type SendFailureFunc func(command string, err error, queueDepth int, queueMax int)
 
+// Ticket follows one queued line until it leaves the queue.
+type Ticket struct {
+	command string
+	left    chan struct{}
+
+	// Written before left is closed, so a reader that has seen it close
+	// needs no lock.
+	sent   bool
+	sentAt time.Time
+	cursor int64
+}
+
+// Left is closed once the line is sent, dropped or withdrawn.
+func (t *Ticket) Left() <-chan struct{} { return t.left }
+
+// Sent reports whether the line reached the socket. Call it after Left closes.
+// A failed write counts as sent, because the game may have received it.
+func (t *Ticket) Sent() bool { return t.sent }
+
 type CommandQueue struct {
 	mu       sync.Mutex
-	commands []string
+	commands []*Ticket
 
 	sessionID string
 	maxDepth  int
@@ -24,6 +44,7 @@ type CommandQueue struct {
 	logger    *slog.Logger
 	metrics   *Metrics
 	onFailure SendFailureFunc
+	onSend    func(*Ticket) // Runs just before the write. Set it before Start.
 
 	running bool
 	stopCh  chan struct{}
@@ -32,7 +53,7 @@ type CommandQueue struct {
 
 func NewCommandQueue(sessionID string, maxDepth int, interval time.Duration, sender SenderFunc, logger *slog.Logger, metrics *Metrics, onFailure SendFailureFunc) *CommandQueue {
 	return &CommandQueue{
-		commands:  make([]string, 0, maxDepth),
+		commands:  make([]*Ticket, 0, maxDepth),
 		sessionID: sessionID,
 		maxDepth:  maxDepth,
 		interval:  interval,
@@ -58,19 +79,44 @@ func (q *CommandQueue) Start() {
 }
 
 func (q *CommandQueue) Enqueue(commands ...string) (int, error) {
+	_, depth, err := q.enqueue(commands)
+	return depth, err
+}
+
+func (q *CommandQueue) enqueue(commands []string) ([]*Ticket, int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	// Reserve the entire batch under one lock. A rejected route never moves the player.
 	if len(commands) > q.maxDepth-len(q.commands) {
 		q.metrics.IncQueueRejected()
-		return len(q.commands), ErrQueueFull
+		return nil, len(q.commands), ErrQueueFull
 	}
 
-	q.commands = append(q.commands, commands...)
+	tickets := make([]*Ticket, len(commands))
+	for i, command := range commands {
+		tickets[i] = &Ticket{command: command, left: make(chan struct{})}
+	}
+	q.commands = append(q.commands, tickets...)
 	depth := len(q.commands)
 	q.metrics.SetQueueDepth(depth)
-	return depth, nil
+	return tickets, depth, nil
+}
+
+// Withdraw removes one line if it is still waiting. Other lines keep their place.
+func (q *CommandQueue) Withdraw(t *Ticket) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	i := slices.Index(q.commands, t)
+	if i < 0 {
+		return false
+	}
+	q.commands = slices.Delete(q.commands, i, i+1)
+	close(t.left)
+	q.metrics.SetQueueDepth(len(q.commands))
+	q.metrics.AddQueueDropped(1)
+	q.metrics.AddQueueDroppedForSession(q.sessionID, 1)
+	return true
 }
 
 func (q *CommandQueue) Depth() int {
@@ -85,6 +131,9 @@ func (q *CommandQueue) MaxDepth() int {
 
 func (q *CommandQueue) dropLocked() int {
 	dropped := len(q.commands)
+	for _, t := range q.commands {
+		close(t.left)
+	}
 	clear(q.commands)
 	q.commands = q.commands[:0]
 	q.metrics.SetQueueDepth(0)
@@ -133,12 +182,18 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			command, ok := q.pop()
+			ticket, ok := q.pop()
 			if !ok {
 				continue
 			}
+			command := ticket.command
 
 			start := time.Now()
+			ticket.sent, ticket.sentAt = true, start
+			if q.onSend != nil {
+				q.onSend(ticket)
+			}
+			close(ticket.left)
 			if err := q.sender(context.Background(), command); err != nil {
 				q.metrics.IncQueueSendFailed()
 				queueDepth := q.Depth()
@@ -157,17 +212,17 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	}
 }
 
-func (q *CommandQueue) pop() (string, bool) {
+func (q *CommandQueue) pop() (*Ticket, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	if len(q.commands) == 0 {
-		return "", false
+		return nil, false
 	}
 
-	command := q.commands[0]
-	q.commands[0] = ""
+	ticket := q.commands[0]
+	q.commands[0] = nil
 	q.commands = q.commands[1:]
 	q.metrics.SetQueueDepth(len(q.commands))
-	return command, true
+	return ticket, true
 }

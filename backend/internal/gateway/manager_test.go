@@ -92,8 +92,8 @@ func TestRoutesAndBatchAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"с", "с", "с", "с в", "справка перерождение"} {
-		if got, ok := m.session.queue.pop(); !ok || got != want {
-			t.Fatalf("got %q, want %q", got, want)
+		if got, ok := m.session.queue.pop(); !ok || got.command != want {
+			t.Fatalf("got %+v, want %q", got, want)
 		}
 	}
 }
@@ -140,7 +140,7 @@ func TestReadWindowCollectsLateOutputAndDisconnectWakesReader(t *testing.T) {
 			if o.Text == "a" {
 				seen <- struct{}{}
 			}
-			return true
+			return o.Text != ""
 		})
 	}()
 	if _, err := upstream.Write([]byte("a")); err != nil {

@@ -157,3 +157,46 @@ func TestCommandQueueSendFailureIncrementsMetricAndCallsFailureHook(t *testing.T
 		t.Fatalf("expected queue send failed metric=1, got %d", snapshot.QueueSendFailedTotal)
 	}
 }
+
+func TestWithdrawRemovesOnlyItsOwnLine(t *testing.T) {
+	t.Parallel()
+	metrics := NewMetrics()
+	queue := NewCommandQueue("s-test", 5, time.Hour, nil, slog.Default(), metrics, nil)
+	tickets, _, err := queue.enqueue([]string{"player", "agent", "player"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !queue.Withdraw(tickets[1]) || queue.Withdraw(tickets[1]) {
+		t.Fatal("expected exactly one withdrawal")
+	}
+	<-tickets[1].Left()
+	if tickets[1].Sent() || queue.Depth() != 2 || metrics.Snapshot().QueueDroppedTotal != 1 {
+		t.Fatalf("ticket %+v, depth %d", tickets[1], queue.Depth())
+	}
+	for range 2 {
+		if got, ok := queue.pop(); !ok || got.command != "player" {
+			t.Fatalf("lost a player line: %+v", got)
+		}
+	}
+}
+
+func TestAnswersMatchLinesInOrder(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	at := func(ago time.Duration, cursor int64) *Ticket { return &Ticket{sentAt: now.Add(-ago), cursor: cursor} }
+	forgotten, player, mine := at(time.Minute, 5), at(time.Second, 10), at(0, 10)
+	out := Output{sends: []*Ticket{forgotten, player, mine}}
+	for _, c := range []struct {
+		answers []int64
+		want    bool
+	}{{nil, false}, {[]int64{8, 10}, false}, {[]int64{11}, false}, {[]int64{11, 11}, true}, {[]int64{9, 12, 14}, true}} {
+		if got := out.Answered(mine, 10*time.Second, c.answers); got != c.want {
+			t.Errorf("answers %v: %v", c.answers, got)
+		}
+	}
+	// The answer to the player's line has left the transcript.
+	player.cursor, out.Start = 3, 10
+	if !out.Answered(mine, 10*time.Second, []int64{11}) {
+		t.Error("an unmatched old line blocks new ones")
+	}
+}

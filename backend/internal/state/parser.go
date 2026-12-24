@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -65,6 +63,10 @@ type Snapshot struct {
 	StatusTags []string          `json:"status_tags,omitempty"`
 	Equipment  map[string]string `json:"equipment,omitempty"`
 	UpdatedAt  string            `json:"updated_at,omitempty"`
+	// The rest describes this moment. It stays in memory, outside SQLite.
+	Position string `json:"position,omitempty" jsonschema:"standing, resting, sleeping, fighting, unconscious or unknown"`
+	Fight    *Fight `json:"fight,omitempty" jsonschema:"Opponent and its condition from the last prompt. Omitted outside a fight."`
+	Room     *Room  `json:"room,omitempty"`
 }
 
 type Delta struct {
@@ -72,6 +74,7 @@ type Delta struct {
 	Prompt     *PromptTuple
 	StatusTags []string
 	Equipment  map[string]string
+	Events     []Event // Not stored. Waiting readers replay them from the transcript.
 }
 
 func (d Delta) Empty() bool {
@@ -79,8 +82,15 @@ func (d Delta) Empty() bool {
 }
 
 type Parser struct {
-	pending   string // incomplete line or prompt, scoped to this connection
-	roomTitle string
+	ansi          ansiReader
+	pending       styled // incomplete line or prompt, scoped to this connection
+	block         blockStart
+	roomTitle     string
+	colouredTitle bool
+
+	position string
+	fight    *Fight
+	room     *Room
 }
 
 func NewParser() *Parser { return &Parser{} }
@@ -88,52 +98,107 @@ func NewParser() *Parser { return &Parser{} }
 // CountPrompts counts both legacy and localized prompts in plain text.
 func CountPrompts(text string) int { return len(promptRegex.FindAllStringIndex(text, -1)) }
 
+// findPrompts skips Russian prompts quoted inside a line, such as chat.
+func findPrompts(text string) [][]int {
+	var found [][]int
+	start := 0
+	for _, m := range promptRegex.FindAllStringIndex(text, -1) {
+		line := max(start, strings.LastIndexByte(text[:m[0]], '\n')+1)
+		if text[m[0]] == '<' && strings.TrimSpace(text[line:m[0]]) != "" {
+			continue
+		}
+		found = append(found, m)
+		start = m[1]
+	}
+	return found
+}
+
 // Feed consumes complete lines and prompts. A prompt ends a response even
 // when the next room title starts on the same physical line.
 func (p *Parser) Feed(chunk string) Delta {
-	text := normalizeText(p.pending + chunk)
-	end := strings.LastIndexByte(text, '\n') + 1
-	if prompts := promptRegex.FindAllStringIndex(text[end:], -1); len(prompts) > 0 {
-		end += prompts[len(prompts)-1][1]
+	fresh := p.ansi.read(chunk)
+	text := styled{p.pending.text + fresh.text, append(p.pending.styles, fresh.styles...)}
+	end := strings.LastIndexByte(text.text, '\n') + 1
+	if prompts := findPrompts(text.text); len(prompts) > 0 {
+		end = max(end, prompts[len(prompts)-1][1])
 	}
-	p.pending = text[end:]
-	if len(p.pending) > 32<<10 {
-		p.pending = ""
+	p.pending = text.slice(end, len(text.text))
+	if len(p.pending.text) > 32<<10 {
+		p.pending = styled{}
 	}
-	return p.parseClean(text[:end])
+	return p.parseClean(text.slice(0, end))
 }
 
 // Parse handles a standalone block, independent of any live stream.
 func (p *Parser) Parse(text string) Delta {
-	return NewParser().parseClean(normalizeText(text))
+	fresh := NewParser()
+	return fresh.parseClean(fresh.ansi.read(text))
 }
 
-func (p *Parser) parseClean(cleaned string) Delta {
-	if strings.TrimSpace(cleaned) == "" {
+func (p *Parser) parseClean(cleaned styled) Delta {
+	if cleaned.text == "" {
 		return Delta{}
 	}
-	delta := Delta{StatusTags: parseStatusTags(cleaned), Equipment: parseEquipment(cleaned)}
+	delta := Delta{StatusTags: parseStatusTags(cleaned.text), Equipment: parseEquipment(cleaned.text)}
 	start := 0
-	for _, match := range promptRegex.FindAllStringIndex(cleaned, -1) {
-		block := cleaned[start:match[0]]
-		p.scanRoom(block, &delta)
+	for _, match := range findPrompts(cleaned.text) {
+		block := cleaned.slice(start, match[0])
+		prompt := cleaned.text[match[0]:match[1]]
+		p.block.read(block.text)
+		p.scanBlock(block, &delta)
 		// Older compact output can consist solely of a title and a numeric prompt.
-		if cleaned[match[0]] == '(' && p.roomTitle != "" && strings.TrimSpace(block) == p.roomTitle &&
+		if prompt[0] == '(' && p.roomTitle != "" && strings.TrimSpace(block.text) == p.roomTitle &&
 			!strings.HasSuffix(p.roomTitle, ".") {
 			delta.Location = p.roomTitle
 		}
-		delta.Prompt = parsePrompt(cleaned[match[0]:match[1]])
-		p.roomTitle = ""
+		p.endBlock(prompt, &delta)
 		start = match[1]
 	}
-	p.scanRoom(cleaned[start:], &delta)
+	rest := cleaned.slice(start, len(cleaned.text))
+	p.block.read(rest.text)
+	p.scanBlock(rest, &delta)
 	return delta
 }
 
-func normalizeText(text string) string {
-	text = ansiRegex.ReplaceAllString(text, "")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return text
+func (p *Parser) endBlock(prompt string, delta *Delta) {
+	delta.Prompt = parsePrompt(prompt)
+	fought := p.fight != nil
+	p.fight = parseFight(prompt)
+	if p.room != nil {
+		p.room.Partial = false
+		// The opponent died or got away, and either changes the room.
+		p.room.Stale = p.room.Stale || fought && p.fight == nil
+	}
+	p.roomTitle, p.colouredTitle = "", false
+	reply := p.block.reply()
+	p.block = blockStart{}
+	if delta.Prompt == nil {
+		return
+	}
+	switch {
+	case delta.Prompt.HPCurrent <= 0:
+		p.position = PositionUnconscious
+	case p.fight != nil:
+		p.position = PositionFighting
+	case p.position == PositionFighting:
+		p.position = PositionStanding
+	case p.position == PositionUnconscious:
+		p.position = "" // Awake again, but the text doesn't say how.
+	}
+	delta.Events = append(delta.Events, Event{Kind: Prompted, Line: prompt, Prompt: *delta.Prompt, Fight: p.fight, Reply: reply})
+}
+
+// describe adds what the parser knows about this moment.
+func (p *Parser) describe(snapshot *Snapshot) {
+	snapshot.Position = p.position
+	if snapshot.Position == "" {
+		snapshot.Position = PositionUnknown
+	}
+	if p.fight != nil {
+		fight := *p.fight
+		snapshot.Fight = &fight
+	}
+	snapshot.Room = p.room.clone()
 }
 
 func parsePrompt(matched string) *PromptTuple {
@@ -256,34 +321,4 @@ func normalizeEquipmentSlot(label string) string {
 		}
 	}
 	return ""
-}
-
-// Remember a candidate across reads, but only publish it once exits
-// confirm a room. Objects and messages after the exits aren't titles.
-func (p *Parser) scanRoom(block string, delta *Delta) {
-	for _, raw := range strings.Split(block, "\n") {
-		line := strings.TrimSpace(raw)
-		lower := strings.ToLower(line)
-		switch {
-		case strings.HasPrefix(lower, "выходы:"), strings.HasPrefix(lower, "exits:"):
-			if p.roomTitle != "" {
-				delta.Location = p.roomTitle
-			}
-			p.roomTitle = ""
-		case strings.HasPrefix(lower, "нажмите [") || strings.HasPrefix(line, "*:"):
-			p.roomTitle = ""
-		case p.roomTitle == "" && isLikelyLocation(line):
-			p.roomTitle = line
-		}
-	}
-}
-
-func isLikelyLocation(line string) bool {
-	first, _ := utf8.DecodeRuneInString(line)
-	if !unicode.IsUpper(first) || !unicode.Is(unicode.Cyrillic, first) ||
-		utf8.RuneCountInString(line) > 80 || strings.ContainsAny(line, ":|/<>!?()[]") {
-		return false
-	}
-	return !strings.HasPrefix(line, "Вы ") && !strings.HasPrefix(line, "Вас ") &&
-		!strings.HasPrefix(line, "Ваш") && !strings.Contains(line, " говорит ")
 }

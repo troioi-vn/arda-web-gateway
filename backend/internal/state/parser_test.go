@@ -97,7 +97,7 @@ func TestLocalizedPromptAndLatestRoom(t *testing.T) {
 		"Светящийся шарик парит в воздухе. (9)\n" +
 		"<\x1b[31m-2\x1b[0m/49зд 33/100ма 7/120дв 123оп Серый жук:сильно ранен> "
 	want := PromptTuple{-2, 49, 33, 100, 7, 120, 123}
-	if got := CountPrompts(normalizeText(text)); got != 2 {
+	if got := CountPrompts(ansiRegex.ReplaceAllString(text, "")); got != 2 {
 		t.Fatalf("prompt count %d", got)
 	}
 	// Split in every possible position, including inside an ANSI sequence.

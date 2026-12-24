@@ -325,6 +325,14 @@ components:
         updated_at:
           type: string
           format: date-time
+        position:
+          type: string
+          enum: [standing, resting, sleeping, fighting, unconscious, unknown]
+          description: Best guess from recognized lines and the prompt.
+        fight:
+          $ref: "#/components/schemas/FightPayload"
+        room:
+          $ref: "#/components/schemas/RoomPayload"
       example:
         location: Таверна "Гарцующий пони"
         prompt:
@@ -340,6 +348,78 @@ components:
           head: рогатый шлем
           wield: эльфийский клинок
         updated_at: "2026-03-02T11:12:18.000000000Z"
+        position: standing
+        room:
+          title: Таверна "Гарцующий пони"
+          exits:
+            - direction: север
+              closed: false
+            - direction: запад
+              closed: true
+          contents:
+            - text: Молодой волчонок скалит на вас свои клыки.
+              count: 2
+              kind: creature
+          seen_at: "2026-03-02T11:12:17.000000000Z"
+          partial: false
+          stale: true
+          changes: ["Волчонок уходит на север."]
+    FightPayload:
+      type: object
+      description: Opponent shown in the last prompt. Absent outside a fight.
+      required: [opponent]
+      properties:
+        opponent:
+          type: string
+        condition:
+          type: string
+          description: Raw game wording, which can mix Latin and Cyrillic letters.
+    RoomPayload:
+      type: object
+      description: Dated snapshot of the last room description. Contents are advisory.
+      required: [exits, contents, seen_at, partial, stale]
+      properties:
+        title:
+          type: string
+        exits:
+          type: array
+          items:
+            type: object
+            required: [direction, closed]
+            properties:
+              direction:
+                type: string
+              closed:
+                type: boolean
+        contents:
+          type: array
+          description: Lines shown after the exits, with identical ones counted. Can include events that arrived with the room.
+          items:
+            type: object
+            required: [text, count]
+            properties:
+              text:
+                type: string
+              count:
+                type: integer
+              kind:
+                type: string
+                enum: [creature, item]
+                description: Set only when the ANSI color identifies the line.
+        seen_at:
+          type: string
+          format: date-time
+        partial:
+          type: boolean
+          description: True until the prompt that ends the description arrives.
+        stale:
+          type: boolean
+          description: True after a creature came or left, a door moved, a fight ended or the character fled. False does not prove nothing changed.
+        changes:
+          type: array
+          description: Latest arrivals, departures and door changes since seen_at.
+          items:
+            type: string
     StateSnapshotPayloadOrEmpty:
       oneOf:
         - $ref: "#/components/schemas/StateSnapshotPayload"
