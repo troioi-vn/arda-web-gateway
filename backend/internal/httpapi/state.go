@@ -12,10 +12,14 @@ func (r *Router) handleStateSnapshot(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if !found || snapshot.SessionID != r.manager.Status().SessionID {
+	status := r.manager.Status()
+	if !found || snapshot.SessionID != status.SessionID {
 		writeSuccess(r.logger, w, http.StatusOK, requestID, map[string]any{})
 		return
 	}
 
+	if !status.Connected || status.PrivateInput {
+		snapshot.Room.ClearQuestTargets()
+	}
 	writeSuccess(r.logger, w, http.StatusOK, requestID, snapshot)
 }

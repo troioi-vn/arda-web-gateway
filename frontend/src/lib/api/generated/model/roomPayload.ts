@@ -8,6 +8,7 @@
  */
 import type { RoomPayloadExitsItem } from './roomPayloadExitsItem';
 import type { RoomPayloadContentsItem } from './roomPayloadContentsItem';
+import type { RoomPayloadStaleReason } from './roomPayloadStaleReason';
 
 /**
  * Dated snapshot of the last room description. Contents are advisory.
@@ -15,13 +16,15 @@ import type { RoomPayloadContentsItem } from './roomPayloadContentsItem';
 export interface RoomPayload {
   title?: string;
   exits: RoomPayloadExitsItem[];
-  /** Lines shown after the exits, with identical ones counted. Can include events that arrived with the room. */
+  /** Counted lines after the exits, excluding recognized speech and halo effects. A confirmed death or departure can reduce one count. Check stale. */
   contents: RoomPayloadContentsItem[];
   seen_at: string;
   /** True until the prompt that ends the description arrives. */
   partial: boolean;
-  /** True after a creature came or left, a door moved, a fight ended or the character fled. False does not prove nothing changed. */
+  /** True when an action or new evidence makes the last room description unreliable. False does not prove nothing changed. */
   stale: boolean;
+  /** Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. */
+  stale_reason?: RoomPayloadStaleReason;
   /** Latest arrivals, departures and door changes since seen_at. */
   changes?: string[];
 }

@@ -11,6 +11,8 @@ import type { RoomPayloadContentsItemKind } from './roomPayloadContentsItemKind'
 export type RoomPayloadContentsItem = {
   text: string;
   count: number;
-  /** Set only when the ANSI color identifies the line. */
+  /** Identified by ANSI color, explicit target tags or recognized remains. */
   kind?: RoomPayloadContentsItemKind;
+  /** Explicit [ЦЕЛЬ] on this occupant in a complete, titled, non-stale room description. Never inferred from quest text. Check seen_at before acting. */
+  quest_target?: boolean;
 };

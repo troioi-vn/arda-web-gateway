@@ -75,6 +75,9 @@ export function useTerminal() {
           case "queue.accepted":
             if (event.text.startsWith("MCP › ")) append(`\n\x1b[36m${event.text}\x1b[0m\n`);
             break;
+          case "queue.repeat_warning":
+            append(`\n· ${event.text} ·\n`);
+            break;
           case "queue.rejected":
             setError("Очередь заполнена. Повтори команду позже.");
             break;

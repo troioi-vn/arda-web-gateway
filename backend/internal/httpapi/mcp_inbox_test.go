@@ -9,6 +9,76 @@ import (
 	"golang.org/x/text/encoding/charmap"
 )
 
+func TestCharacterExitAfterUpstreamClose(t *testing.T) {
+	const exit = "Странник покинул Арду и затерялся во тьме за пределами мира."
+	for _, tc := range []struct{ name, prefix, end string }{
+		{"broadcast", "*: ", "\r\n"}, {"unterminated", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAgentForCharacter(t, "Странник")
+			before := a.settle("Вам хочется есть!\n*: Другой покинул Арду и затерялся во тьме за пределами мира.\n" +
+				"Гость говорит '" + exit + "'\n" + prompt(80, 50, "") + tc.prefix + "Странник покинул ")
+			if got := a.call("read", args{}).Unread; got.Through != 1 || got.Events[0].Kind != "hunger" {
+				t.Fatalf("premature exit: %+v", got)
+			}
+			a.push("Арду и затерялся во тьме за пределами мира." + tc.end)
+			a.upstream.connMu.Lock()
+			a.upstream.conn.Close()
+			a.upstream.conn = nil
+			a.upstream.connMu.Unlock()
+			deadline := time.Now().Add(3 * time.Second)
+			out := a.call("read", args{"after": before})
+			for out.Connected && time.Now().Before(deadline) {
+				out = a.call("read", args{"after": out.Cursor, "wait_ms": 100})
+			}
+			if out.Connected || out.SessionID != a.id || out.Unread.Through != 2 || len(out.Unread.Events) != 2 {
+				t.Fatalf("missing final exit: %+v", out.Unread)
+			}
+			if e := out.Unread.Events[1]; e.Kind != "character_exit" || e.Text != tc.prefix+exit {
+				t.Fatalf("unexpected exit: %+v", e)
+			}
+			left := a.call("ack", args{"session_id": a.id, "through": 1}).Unread
+			again := a.call("read", args{"after": out.Cursor})
+			if len(left.Events) != 1 || again.Text != "" || !reflect.DeepEqual(again.Unread, left) {
+				t.Fatalf("exit lost before ack: %+v", again.Unread)
+			}
+			if tc.end != "" {
+				if got := a.call("ack", args{"session_id": a.id, "through": 2}).Unread; len(got.Events) != 0 {
+					t.Fatalf("ack after disconnect: %+v", got)
+				}
+			} else {
+				a.call("connect", args{})
+				if got := a.call("read", args{}).Unread; len(got.Events) != 0 {
+					t.Fatalf("old exit in new session: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestShopAndLevelAlerts(t *testing.T) {
+	a := newAgentForCharacter(t, "Странник")
+	const full = "В ваших карманах нет места."
+	const level = "Вы достигаете 11 уровня."
+	const broadcast = "*: Странник поднимается на один уровень."
+	calm := prompt(80, 50, "")
+	a.settle(calm)
+	a.upstream.SetResponse("тест", full+"\n"+calm)
+	out := a.call("send", args{"session_id": a.id, "command": "тест", "wait_ms": 2000})
+	if u := out.Unread; u.Through != 1 || u.Events[0].Kind != "loot_full" || u.Events[0].Text != full {
+		t.Fatalf("shop reply: %+v", u)
+	}
+	a.settle(level + "\n")
+	cursor := a.settle(broadcast + "\nВы получили 3 практики.\n" + calm)
+	remaining := a.call("ack", args{"session_id": a.id, "through": out.Unread.Through}).Unread
+	if remaining.Through != 2 || len(remaining.Events) != 1 || remaining.Events[0].Kind != "level_up" || remaining.Events[0].Text != level {
+		t.Fatalf("expected one level: %+v", remaining)
+	}
+	if again := a.call("read", args{"after": cursor}); again.Text != "" || !reflect.DeepEqual(again.Unread, remaining) {
+		t.Fatalf("level lost or replayed: %+v", again.Unread)
+	}
+}
+
 func TestInboxIndependentOfTranscriptAndSendMode(t *testing.T) {
 	a := newAgent(t)
 	calm := prompt(80, 50, "")
@@ -153,5 +223,33 @@ func TestInboxReceivesEventsDuringBatch(t *testing.T) {
 	got := a.call("read", args{}).Unread
 	if len(got.Events) != 1 || got.Events[0].ID != 2 || got.Events[0].Count != 1 {
 		t.Fatalf("new warning lost or replayed: %+v", got)
+	}
+}
+
+func TestQuestInboxAcrossCommandsAndPrivateInput(t *testing.T) {
+	a := newAgent(t)
+	calm := prompt(80, 50, "")
+	a.settle(calm)
+	const refusal = "Вы отказались от задания!"
+	const available = "Вы можете получить очередное задание."
+	a.upstream.SetResponse("задание отменить", refusal+"\n"+available+"\n"+calm)
+	out := a.call("send", args{"session_id": a.id, "command": "задание отменить", "wait_ms": 2000})
+	if !strings.Contains(out.Text, refusal) || len(out.Unread.Events) != 1 || out.Unread.Events[0].Text != available {
+		t.Fatalf("reply and notification: %+v", out)
+	}
+	const hint = "Маслютик говорит 'Ищите колли в месте под названием Фойе.'"
+	const limit = "Маслютик говорит 'У вас есть 20 минут на выполнение задания, потом будет поздно!'"
+	a.settle(hint + "\n")
+	a.settle("Password: ")
+	a.settle("\n" + limit + "\n" + calm)
+	got := a.call("read", args{}).Unread
+	if len(got.Events) != 3 || got.Events[1].Text != hint || got.Events[2].Text != limit {
+		t.Fatalf("quest crossed private input: %+v", got)
+	}
+	a.settle(hint + "\n")
+	a.call("disconnect", args{"session_id": a.id})
+	got = a.call("read", args{}).Unread
+	if len(got.Events) != 4 || got.Events[3].Text != hint {
+		t.Fatalf("partial offer lost at disconnect: %+v", got)
 	}
 }

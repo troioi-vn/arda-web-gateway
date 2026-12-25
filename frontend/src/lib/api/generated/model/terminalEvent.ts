@@ -12,9 +12,10 @@ import type { TerminalSessionDisconnectedEvent } from './terminalSessionDisconne
 import type { TerminalOutputEvent } from './terminalOutputEvent';
 import type { QueueAcceptedEvent } from './queueAcceptedEvent';
 import type { QueueRejectedEvent } from './queueRejectedEvent';
+import type { QueueRepeatWarningEvent } from './queueRepeatWarningEvent';
 import type { QueueSendFailedEvent } from './queueSendFailedEvent';
 
 /**
  * Runtime WebSocket event envelope for terminal stream updates.
  */
-export type TerminalEvent = TerminalSessionStatusEvent | TerminalSessionConnectedEvent | TerminalSessionDisconnectedEvent | TerminalOutputEvent | QueueAcceptedEvent | QueueRejectedEvent | QueueSendFailedEvent;
+export type TerminalEvent = TerminalSessionStatusEvent | TerminalSessionConnectedEvent | TerminalSessionDisconnectedEvent | TerminalOutputEvent | QueueAcceptedEvent | QueueRejectedEvent | QueueRepeatWarningEvent | QueueSendFailedEvent;

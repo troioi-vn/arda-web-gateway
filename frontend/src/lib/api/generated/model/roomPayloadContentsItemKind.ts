@@ -8,7 +8,7 @@
  */
 
 /**
- * Set only when the ANSI color identifies the line.
+ * Identified by ANSI color, explicit target tags or recognized remains.
  */
 export type RoomPayloadContentsItemKind = typeof RoomPayloadContentsItemKind[keyof typeof RoomPayloadContentsItemKind];
 

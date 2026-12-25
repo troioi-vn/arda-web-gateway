@@ -5,19 +5,26 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
-	pair         = `\d+\s*/\s*\d+`
+	pair         = `\d+[ \t]*/[ \t]*\d+`
 	legacyPrompt = `\(\s*-?` + pair + `\s+` + pair + `\s+` + pair + `\s+\d+\s+\|\s*\)`
 	// Combat adds free text after оп. The closing delimiter matters since
 	// prompts can span multiple reads and have no trailing newline.
 	russianPrompt = `<\s*-?` + pair + `\s*зд\s+` + pair + `\s*ма\s+` + pair + `\s*дв\s+\d+\s*оп(?:[ \t]+[^<>\n]*)?>`
+	// The compact prompt has gold BEFORE XP and no opponent field.
+	compactPrompt = `>[ \t]*-?` + pair + `з[ \t]+` + pair + `м[ \t]+` + pair +
+		`д[ \t]+\d+\$[ \t]+\((?:ночь|утро|день|вечер|рассвет|закат|полдень|полночь|сумерки)\)[ \t]+\d+оп[ \t]+\([.\p{L}]{1,16}\)>`
+	// Only a complete, delimited lookalike warrants a warning. It never
+	// counts as a prompt or an answer.
+	lookalike = `[<>][ \t]*-?` + pair + `[^<>\n/]{1,16}` + pair + `[^<>\n/]{1,16}` + pair + `[^<>\n]{0,180}>`
 )
 
 var (
 	ansiRegex   = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	promptRegex = regexp.MustCompile(`(?i)` + legacyPrompt + "|" + russianPrompt)
+	promptRegex = regexp.MustCompile(`(?i)` + legacyPrompt + "|" + russianPrompt + "|" + compactPrompt + "|(" + lookalike + ")")
 	numberRegex = regexp.MustCompile(`-?\d+`)
 	tagRegex    = regexp.MustCompile(`\(([^()]{1,64})\)`)
 )
@@ -70,46 +77,88 @@ type Snapshot struct {
 }
 
 type Delta struct {
-	Location   string
-	Prompt     *PromptTuple
-	StatusTags []string
-	Equipment  map[string]string
-	Events     []Event // Not stored. Waiting readers replay them from the transcript.
+	Location      string
+	clearLocation bool // Darkness or unnamed exits invalidate the old location.
+	Prompt        *PromptTuple
+	StatusTags    []string
+	Equipment     map[string]string
+	Events        []Event // Not stored. Waiting readers replay them from the transcript.
 }
 
 func (d Delta) Empty() bool {
-	return d.Location == "" && d.Prompt == nil && len(d.StatusTags) == 0 && len(d.Equipment) == 0
+	return !d.clearLocation && d.Location == "" && d.Prompt == nil && len(d.StatusTags) == 0 && len(d.Equipment) == 0
 }
 
 type Parser struct {
-	inbox         *Inbox
-	skipAlert     bool // A partial line began during private input.
-	ansi          ansiReader
-	pending       styled // incomplete line or prompt, scoped to this connection
-	block         blockStart
-	roomTitle     string
-	colouredTitle bool
+	inbox       *Inbox
+	skipAlert   bool // A partial line began during private input.
+	ansi        ansiReader
+	pending     styled // incomplete line or prompt, scoped to this connection
+	block       blockStart
+	roomTitle   string
+	publicTitle bool // The title itself must also have arrived outside private input.
+	afterBlank  bool
 
 	position string
 	fight    *Fight
 	room     *Room
+	death    deathEvidence
 }
 
 func NewParser() *Parser { return &Parser{} }
 
-// CountPrompts counts both legacy and localized prompts in plain text.
-func CountPrompts(text string) int { return len(promptRegex.FindAllStringIndex(text, -1)) }
+// InBlock includes an unfinished line or prompt, even before Feed can
+// emit an event. Its first bytes may predate a later command.
+func (p *Parser) InBlock() bool {
+	return p.block.text || strings.TrimSpace(p.pending.text) != ""
+}
+
+// CountPrompts uses the same quote and format checks as the stream parser.
+func CountPrompts(text string) int {
+	count := 0
+	for _, m := range findPrompts(text) {
+		if m.tuple != nil {
+			count++
+		}
+	}
+	return count
+}
+
+// LastPromptFight reports what the last localized prompt in this window
+// showed. A session snapshot can predate the entire window.
+func LastPromptFight(text string) *bool {
+	prompts := findPrompts(text)
+	if len(prompts) == 0 {
+		return nil
+	}
+	last := prompts[len(prompts)-1]
+	prompt := text[last.start:last.end]
+	if last.tuple == nil || prompt[0] != '<' {
+		return nil
+	}
+	fighting := parseFight(prompt) != nil
+	return &fighting
+}
+
+type promptMatch struct {
+	start, end int
+	tuple      *PromptTuple // nil for a complete but unsupported prompt
+}
 
 // findPrompts skips Russian prompts quoted inside a line, such as chat.
-func findPrompts(text string) [][]int {
-	var found [][]int
+func findPrompts(text string) []promptMatch {
+	var found []promptMatch
 	start := 0
-	for _, m := range promptRegex.FindAllStringIndex(text, -1) {
+	for _, m := range promptRegex.FindAllStringSubmatchIndex(text, -1) {
 		line := max(start, strings.LastIndexByte(text[:m[0]], '\n')+1)
-		if text[m[0]] == '<' && strings.TrimSpace(text[line:m[0]]) != "" {
+		if text[m[0]] != '(' && strings.TrimSpace(text[line:m[0]]) != "" {
 			continue
 		}
-		found = append(found, m)
+		match := promptMatch{start: m[0], end: m[1]}
+		if m[2] < 0 { // The final alternative captures unsupported layouts.
+			match.tuple = parsePrompt(text[m[0]:m[1]])
+		}
+		found = append(found, match)
 		start = m[1]
 	}
 	return found
@@ -121,40 +170,47 @@ func (p *Parser) Feed(chunk string) Delta {
 	fresh := p.ansi.read(chunk)
 	text := styled{p.pending.text + fresh.text, append(p.pending.styles, fresh.styles...)}
 	end := strings.LastIndexByte(text.text, '\n') + 1
-	if prompts := findPrompts(text.text); len(prompts) > 0 {
-		end = max(end, prompts[len(prompts)-1][1])
+	prompts := findPrompts(text.text)
+	if len(prompts) > 0 {
+		end = max(end, prompts[len(prompts)-1].end)
 	}
 	p.pending = text.slice(end, len(text.text))
 	if len(p.pending.text) > 32<<10 {
 		p.pending = styled{}
 	}
-	return p.parseClean(text.slice(0, end))
+	return p.parseClean(text.slice(0, end), prompts)
 }
 
 // Parse handles a standalone block, independent of any live stream.
 func (p *Parser) Parse(text string) Delta {
 	fresh := NewParser()
-	return fresh.parseClean(fresh.ansi.read(text))
+	cleaned := fresh.ansi.read(text)
+	return fresh.parseClean(cleaned, findPrompts(cleaned.text))
 }
 
-func (p *Parser) parseClean(cleaned styled) Delta {
+func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 	if cleaned.text == "" {
 		return Delta{}
 	}
 	delta := Delta{StatusTags: parseStatusTags(cleaned.text), Equipment: parseEquipment(cleaned.text)}
 	start := 0
-	for _, match := range findPrompts(cleaned.text) {
-		block := cleaned.slice(start, match[0])
-		prompt := cleaned.text[match[0]:match[1]]
+	for _, match := range prompts {
+		block := cleaned.slice(start, match.start)
+		prompt := cleaned.text[match.start:match.end]
 		p.block.read(block.text)
 		p.scanBlock(block, &delta)
+		start = match.end
+		if match.tuple == nil {
+			p.rejectPrompt()
+			continue
+		}
 		// Older compact output can consist solely of a title and a numeric prompt.
 		if prompt[0] == '(' && p.roomTitle != "" && strings.TrimSpace(block.text) == p.roomTitle &&
 			!strings.HasSuffix(p.roomTitle, ".") {
 			delta.Location = p.roomTitle
 		}
+		delta.Prompt = match.tuple
 		p.endBlock(prompt, &delta)
-		start = match[1]
 	}
 	rest := cleaned.slice(start, len(cleaned.text))
 	p.block.read(rest.text)
@@ -162,36 +218,75 @@ func (p *Parser) parseClean(cleaned styled) Delta {
 	return delta
 }
 
+// An unsupported layout is a boundary, never evidence for a ticket.
+func (p *Parser) rejectPrompt() {
+	if p.inbox != nil && !p.skipAlert {
+		p.inbox.PromptStatus = PromptStatus{Unsupported: true, LastUnknown: p.inbox.OutputCursor}
+		p.inbox.EndBlock()
+		p.inbox.pony = ponyTrail{}
+	}
+	p.block = blockStart{}
+	p.skipAlert, p.death, p.publicTitle, p.roomTitle = false, deathEvidence{}, false, ""
+	if p.room != nil {
+		p.room.invalidate("unsupported_prompt")
+	}
+}
+
 func (p *Parser) endBlock(prompt string, delta *Delta) {
-	if p.inbox != nil {
-		p.inbox.inEffects = false
+	if p.inbox != nil && !p.skipAlert {
+		p.inbox.Unsupported = false
+		p.inbox.LastKnown = p.inbox.OutputCursor
+		p.inbox.Resources = delta.Prompt
+		p.inbox.Details = promptDetails(prompt)
+		p.inbox.HasPrompt = true
+		p.inbox.finishRoom()
+		p.inbox.EndBlock()
 	}
 	p.skipAlert = false
-	delta.Prompt = parsePrompt(prompt)
-	fought := p.fight != nil
-	p.fight = parseFight(prompt)
+	next := parseFight(prompt)
+	roomShown := p.room != nil && p.room.Partial && p.room.Title != ""
 	if p.room != nil {
+		// New exits replace the old room, even in the same block.
+		ended := p.fight != nil && next == nil && !p.room.Partial
+		if p.death.name != "" {
+			// scanDeath already marked the room stale at the verdict.
+			confirmed := next == nil && prompt[0] == '<' && p.death.confirmed(p.fight, p.block.attackTarget)
+			if !confirmed || !time.Now().Before(p.room.adjustUntil) || !p.room.removeOne(p.death.name) {
+				p.room.adjustUntil = time.Time{}
+			}
+		} else if ended {
+			// A calm prompt must not hide a more specific verdict or flight.
+			if !p.room.Stale || p.room.StaleReason == "attack_command" {
+				p.room.markStale("fight_ended")
+			}
+			p.room.adjustUntil = time.Time{}
+		}
 		p.room.Partial = false
-		// The opponent died or got away, and either changes the room.
-		p.room.Stale = p.room.Stale || fought && p.fight == nil
 	}
-	p.roomTitle, p.colouredTitle = "", false
-	reply := p.block.reply()
+	p.fight, p.death = next, deathEvidence{}
+	p.roomTitle, p.publicTitle = "", false
+	block := p.block
+	if block.helpPage != NoConfirmation && block.confirmation != block.helpPage {
+		// An unfinished page cannot fall back to a generic direct reply.
+		block.confirmation = Conflicting
+	}
 	p.block = blockStart{}
-	if delta.Prompt == nil {
-		return
-	}
 	switch {
 	case delta.Prompt.HPCurrent <= 0:
 		p.position = PositionUnconscious
 	case p.fight != nil:
 		p.position = PositionFighting
+	case p.position == PositionFighting && prompt[0] == '>':
+		p.position = ""
 	case p.position == PositionFighting:
 		p.position = PositionStanding
 	case p.position == PositionUnconscious:
 		p.position = "" // Awake again, but the text doesn't say how.
 	}
-	delta.Events = append(delta.Events, Event{Kind: Prompted, Line: prompt, Prompt: *delta.Prompt, Fight: p.fight, Reply: reply})
+	delta.Events = append(delta.Events, Event{Kind: Prompted, Line: prompt, Prompt: *delta.Prompt, Fight: p.fight,
+		Stood: block.stood, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure,
+		Verdict: block.verdict, Reply: block.reply(), Empty: !block.text,
+		Confirmation: block.confirmation, RecallFailure: block.recallFailure})
 }
 
 // describe adds what the parser knows about this moment.
@@ -208,8 +303,17 @@ func (p *Parser) describe(snapshot *Snapshot) {
 }
 
 func parsePrompt(matched string) *PromptTuple {
-	// Both validated formats put the same seven numbers first.
-	fields := numberRegex.FindAllString(matched, 7)
+	fields := numberRegex.FindAllString(matched, 8)
+	if matched[0] == '>' {
+		if len(fields) != 8 {
+			return nil
+		}
+		fields[6] = fields[7] // Skip gold.
+	}
+	if len(fields) < 7 {
+		return nil
+	}
+	fields = fields[:7]
 	values := make([]int, 0, 7)
 	for _, raw := range fields {
 		v, err := strconv.Atoi(raw)

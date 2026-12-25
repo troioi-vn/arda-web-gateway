@@ -5,8 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 )
 
 var ErrQueueFull = errors.New("command queue is full")
@@ -16,14 +19,21 @@ type SendFailureFunc func(command string, err error, queueDepth int, queueMax in
 
 // Ticket follows one queued line until it leaves the queue.
 type Ticket struct {
-	command string
-	left    chan struct{}
+	repeatKey uint64 // Reservation under Manager.mu. Cleared on write or veto.
+	guard     *StepGuard
+	command   string
+	left      chan struct{}
 
 	// Written before left is closed, so a reader that has seen it close
 	// needs no lock.
-	sent   bool
-	sentAt time.Time
-	cursor int64
+	sent                                  bool
+	blank                                 bool
+	confirmation                          state.Confirmation
+	recall, spell                         bool
+	help                                  bool
+	info, stand, direction, look, effects bool
+	sentAt                                time.Time
+	cursor                                int64
 }
 
 // Left is closed once the line is sent, dropped or withdrawn.
@@ -33,9 +43,14 @@ func (t *Ticket) Left() <-chan struct{} { return t.left }
 // A failed write counts as sent, because the game may have received it.
 func (t *Ticket) Sent() bool { return t.sent }
 
+// Dispatch identifies the handoff to the writer, not delivery by the game.
+// Like Sent, it is safe to read after Left closes.
+func (t *Ticket) Dispatch() (int64, time.Time) { return t.cursor, t.sentAt }
+
 type CommandQueue struct {
 	mu       sync.Mutex
 	commands []*Ticket
+	current  *Ticket // Popped but possibly still waiting for writer handoff.
 
 	sessionID string
 	maxDepth  int
@@ -44,7 +59,7 @@ type CommandQueue struct {
 	logger    *slog.Logger
 	metrics   *Metrics
 	onFailure SendFailureFunc
-	onSend    func(*Ticket) // Runs just before the write. Set it before Start.
+	onSend    func(*Ticket, string) bool // Can veto a popped ticket before the write.
 
 	running bool
 	stopCh  chan struct{}
@@ -79,11 +94,11 @@ func (q *CommandQueue) Start() {
 }
 
 func (q *CommandQueue) Enqueue(commands ...string) (int, error) {
-	_, depth, err := q.enqueue(commands)
+	_, depth, err := q.enqueue(commands, nil)
 	return depth, err
 }
 
-func (q *CommandQueue) enqueue(commands []string) ([]*Ticket, int, error) {
+func (q *CommandQueue) enqueue(commands []string, guard *StepGuard) ([]*Ticket, int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -95,7 +110,7 @@ func (q *CommandQueue) enqueue(commands []string) ([]*Ticket, int, error) {
 
 	tickets := make([]*Ticket, len(commands))
 	for i, command := range commands {
-		tickets[i] = &Ticket{command: command, left: make(chan struct{})}
+		tickets[i] = &Ticket{command: command, left: make(chan struct{}), guard: guard}
 	}
 	q.commands = append(q.commands, tickets...)
 	depth := len(q.commands)
@@ -187,12 +202,43 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 				continue
 			}
 			command := ticket.command
+			// Keep only the reply discriminators, never the input itself.
+			normalized := strings.ToLower(strings.TrimSpace(command))
+			switch normalized {
+			case "задание отменить":
+				ticket.confirmation = state.QuestCancelled
+			case "сохранить":
+				ticket.confirmation = state.Saved
+			case "где":
+				ticket.confirmation = state.ZoneList
+			case "колд возврат":
+				ticket.recall = true
+			case "спра толкать", "справка толкать":
+				ticket.confirmation = state.PushHelp
+			case "спра разбойничье логово", "справка разбойничье логово":
+				ticket.confirmation = state.LairHelp
+			case "спра починить", "справка починить":
+				ticket.confirmation = state.RepairHelp
+			}
+			verb, _, _ := strings.Cut(normalized, " ")
+			ticket.spell = verb == "колд" || verb == "колдовать"
+			ticket.help = verb == "спра" || verb == "справка"
+			ticket.info = ticket.help || normalized == "запись дата" || normalized == "надеть шарик"
+			ticket.stand = normalized == "встать"
+			ticket.direction = IsDirection(normalized)
+			ticket.look = normalized == "смотреть"
+			ticket.effects = normalized == "эффекты"
+			ticket.blank, ticket.command = command == "", ""
 
 			start := time.Now()
-			ticket.sent, ticket.sentAt = true, start
-			if q.onSend != nil {
-				q.onSend(ticket)
+			ticket.sentAt = start
+			if q.onSend != nil && !q.onSend(ticket, state.AttackTarget(normalized)) {
+				q.metrics.AddQueueDropped(1)
+				q.metrics.AddQueueDroppedForSession(q.sessionID, 1)
+				close(ticket.left)
+				continue
 			}
+			ticket.sent = true
 			close(ticket.left)
 			if err := q.sender(context.Background(), command); err != nil {
 				q.metrics.IncQueueSendFailed()
@@ -221,6 +267,7 @@ func (q *CommandQueue) pop() (*Ticket, bool) {
 	}
 
 	ticket := q.commands[0]
+	q.current = ticket
 	q.commands[0] = nil
 	q.commands = q.commands[1:]
 	q.metrics.SetQueueDepth(len(q.commands))

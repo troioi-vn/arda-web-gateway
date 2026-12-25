@@ -106,7 +106,7 @@ func (s *SQLiteStore) UpsertDelta(sessionID string, delta Delta) error {
 }
 
 func mergeSnapshot(snapshot *Snapshot, delta Delta) {
-	if delta.Location != "" {
+	if delta.clearLocation || delta.Location != "" {
 		snapshot.Location = delta.Location
 	}
 	if delta.Prompt != nil {

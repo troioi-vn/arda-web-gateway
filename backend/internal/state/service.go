@@ -3,6 +3,7 @@ package state
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 )
 
@@ -35,6 +36,30 @@ func NewService(sqlitePath string, logger *slog.Logger) *Service {
 	return svc
 }
 
+// NoteAction runs at the write boundary, in the same order as Ingest.
+// A move may have succeeded even if its reply never arrives. Only fresh
+// exits can reestablish the room. A partial reply predates this attack.
+func (s *Service) NoteAction(sessionID string, moving bool, target string) {
+	s.ingestMu.Lock()
+	defer s.ingestMu.Unlock()
+	if sessionID != s.sessionID || s.parser == nil {
+		return
+	}
+	p := s.parser
+	if p.room != nil {
+		if moving {
+			p.room.invalidate("movement_command")
+		} else if target != "" {
+			// The attack may be fatal before the first combat prompt.
+			p.room.markStale("attack_command")
+		}
+	}
+	p.block.attackTarget = ""
+	if !p.InBlock() && !p.skipAlert {
+		p.block.attackTarget = target
+	}
+}
+
 func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
 	s.ingestMu.Lock()
 	defer s.ingestMu.Unlock()
@@ -44,11 +69,23 @@ func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
 	}
 	// Only the live parser receives an inbox. Replaying history to evaluate
 	// until or stop_on must never duplicate a notification.
+	if inbox == nil {
+		s.parser.block.attackTarget = ""
+	}
 	s.parser.inbox = inbox
 	delta := s.parser.Feed(text)
 	s.parser.inbox = nil
 	if inbox == nil {
+		// A private chunk must not leave a target hint for later public reads.
+		s.parser.room.ClearQuestTargets()
 		s.parser.skipAlert = s.parser.pending.text != ""
+	} else {
+		// A later chunk may complete this line or turn it into a quote.
+		// Keep only an exact, non-private candidate for a socket close.
+		inbox.pendingExit = ""
+		if line := strings.TrimSpace(s.parser.pending.text); !s.parser.skipAlert && inbox.characterExit(line) {
+			inbox.pendingExit = strings.Clone(line)
+		}
 	}
 	if delta.Empty() {
 		return nil

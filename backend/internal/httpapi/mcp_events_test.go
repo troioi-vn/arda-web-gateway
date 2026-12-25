@@ -29,11 +29,15 @@ type agent struct {
 }
 
 func newAgent(t *testing.T) *agent {
+	return newAgentForCharacter(t, "")
+}
+
+func newAgentForCharacter(t *testing.T, name string) *agent {
 	t.Helper()
 	t.Parallel()
 	a := &agent{T: t, upstream: newFakeUpstream(t)}
 	t.Cleanup(a.upstream.Close)
-	cfg := config.Config{MUDHost: "127.0.0.1", MUDPort: a.upstream.Port(), QueueSendInterval: 10 * time.Millisecond}
+	cfg := config.Config{MUDHost: "127.0.0.1", MUDPort: a.upstream.Port(), QueueSendInterval: 10 * time.Millisecond, CharacterName: name}
 	server := httptest.NewServer(NewRouter(cfg, slog.New(slog.DiscardHandler)))
 	t.Cleanup(server.Close)
 	a.url = server.URL
@@ -355,8 +359,11 @@ func TestBatchStopsWithoutAnAnswer(t *testing.T) {
 	a.upstream.SetResponse("с", "")
 	send := args{"session_id": a.id, "command": "с с", "wait_ms": 120, "stop_on": args{"fight_starts": true}}
 	out := a.call("send", send)
-	if b := out.Batch; !out.TimedOut || !slices.Equal(b.Reasons, []string{"wait_expired"}) || !b.ReplyPending || len(b.Sent) != 1 || len(b.Dropped) != 1 {
+	if b := out.Batch; !out.TimedOut || !slices.Equal(b.Reasons, []string{"wait_expired"}) || !b.ReplyPending || b.LastPromptFight != nil || len(b.Sent) != 1 || len(b.Dropped) != 1 {
 		t.Fatalf("batch: %+v", out.Batch)
+	}
+	if active := a.call("read", args{}).ActiveBatch; active != nil {
+		t.Fatalf("timed-out batch still active: %+v", active)
 	}
 	if got := a.sent(); !slices.Equal(got, []string{"с"}) {
 		t.Fatalf("the game received %v", got)
@@ -430,6 +437,9 @@ func TestBatchAfterAnsweredCommands(t *testing.T) {
 		a := start(t)
 		a.upstream.SetResponse("ю", "\nВолчонок пришел с юга.\n"+calm)
 		out := a.call("send", args{"session_id": a.id, "command": "ю ю", "wait_ms": 300, "stop_on": args{}})
+		if fight := out.Batch.LastPromptFight; fight == nil || *fight {
+			t.Fatalf("missing calm prompt: %+v", out.Batch)
+		}
 		if b := out.Batch; !slices.Equal(b.Reasons, []string{"wait_expired"}) || len(b.Sent) != 1 || !b.ReplyPending {
 			t.Fatalf("batch: %+v", b)
 		}

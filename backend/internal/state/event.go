@@ -6,13 +6,32 @@ import (
 	"unicode/utf8"
 )
 
+// Only the corresponding command can own a positive confirmation.
+type Confirmation uint8
+
+const (
+	NoConfirmation Confirmation = iota
+	QuestCancelled
+	Saved
+	ZoneList
+	PushHelp
+	LairHelp
+	RepairHelp
+	MissingHelp
+	Conflicting
+)
+
 type EventKind string
 
 const (
 	Prompted      EventKind = "prompt"
+	RecallBlocked EventKind = "recall_blocked"
+	SpellFailed   EventKind = "spell_failed"
 	MoveBlocked   EventKind = "move_blocked"
 	TooTired      EventKind = "too_tired"
 	NotStanding   EventKind = "not_standing"
+	SeatedRefusal EventKind = "seated_refusal"
+	Defeated      EventKind = "defeated"
 	TargetGone    EventKind = "target_gone"
 	NoFight       EventKind = "no_fight"
 	Incapacitated EventKind = "incapacitated"
@@ -22,11 +41,20 @@ const (
 // Event is something recognized in the text, in the order the game sent it.
 // Prompt, Fight and Reply are only set on a Prompted event.
 type Event struct {
-	Kind   EventKind
-	Line   string
-	Prompt PromptTuple
-	Fight  *Fight
-	Reply  bool // This prompt ends the answer to a command, not an ambient message.
+	Kind          EventKind
+	Line          string
+	Prompt        PromptTuple
+	Fight         *Fight
+	Verdict       string // Standalone kill line in this prompt block.
+	Reply         bool   // Candidate answer, subject to matching against sent lines.
+	Empty         bool   // No text before the prompt. Could be a tick or a blank Enter.
+	Stood         bool
+	RoomShown     bool
+	Effects       bool
+	NoEffects     bool
+	SpellFailure  string
+	Confirmation  Confirmation
+	RecallFailure string
 }
 
 // Each prefix starts a line of its own. Chat puts the speaker first, so a
@@ -46,7 +74,20 @@ var lineKinds = []struct {
 	{"чьи-то сильные руки волокут ваше безжизненное тело", Dead},
 }
 
+const tiredMount = "тот, на ком вы едете верхом, сильно утомлен."
+
 func lineKind(lower string) EventKind {
+	switch lower {
+	case tiredMount:
+		return TooTired
+	case "въехать туда верхом? даже и не пробуйте.",
+		"въехать верхом в помещение? даже и не пробуйте.",
+		"вы не можете влезть туда.":
+		return MoveBlocked
+	case "вы не можете сделать этого в сидячем положении.":
+		// Only the command that received this answer can identify a failed move.
+		return SeatedRefusal
+	}
 	for _, known := range lineKinds {
 		if strings.HasPrefix(lower, known.prefix) {
 			return known.kind
@@ -77,12 +118,22 @@ func parseFight(prompt string) *Fight {
 
 // blockStart tells a command's answer from an ambient message. SMAUG starts
 // unsolicited output on a new line, while an answer directly follows the old
-// prompt. An empty answer is a single newline before the next prompt. The score
-// begins with a blank line of its own, but nobody sees it without asking.
+// prompt. An empty answer is a single newline before the next prompt. A few
+// replies have explicit markers even after a blank line.
 type blockStart struct {
-	newlines int
-	text     bool
-	score    bool
+	attackTarget      string
+	newlines          int
+	text              bool
+	score             bool
+	seenLine, effects bool
+	zoneHeader        bool
+	noEffects         bool
+	spellFailure      string
+	stood             bool
+	helpPage          Confirmation
+	confirmation      Confirmation
+	recallFailure     string
+	verdict           string
 }
 
 func (b *blockStart) read(s string) {
@@ -98,4 +149,14 @@ func (b *blockStart) read(s string) {
 	}
 }
 
-func (b blockStart) reply() bool { return b.score || b.newlines == 0 || !b.text && b.newlines == 1 }
+func (b *blockStart) confirm(c Confirmation) {
+	if b.confirmation != NoConfirmation || b.recallFailure != "" {
+		b.confirmation = Conflicting
+		return
+	}
+	b.confirmation = c
+}
+
+func (b blockStart) reply() bool {
+	return b.score || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || b.newlines == 0 || !b.text && b.newlines == 1
+}

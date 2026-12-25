@@ -14,6 +14,7 @@ type Config struct {
 	PublicOrigin       string
 	MUDHost            string
 	MUDPort            int
+	CharacterName      string
 	StaticDir          string
 	EnableSuggestions  bool
 	Host               string
@@ -36,6 +37,7 @@ func Load() Config {
 		PublicOrigin:       os.Getenv("APP_PUBLIC_ORIGIN"),
 		MUDHost:            getenv("MUD_HOST", "86.110.194.3"),
 		MUDPort:            getenvInt("MUD_PORT", 7000),
+		CharacterName:      os.Getenv("APP_CHARACTER_NAME"),
 		StaticDir:          os.Getenv("APP_STATIC_DIR"),
 		EnableSuggestions:  os.Getenv("APP_ENABLE_SUGGESTIONS") == "1",
 		Host:               getenv("APP_HOST", "127.0.0.1"),

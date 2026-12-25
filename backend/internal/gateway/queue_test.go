@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 )
 
 type sentCommand struct {
@@ -162,7 +164,7 @@ func TestWithdrawRemovesOnlyItsOwnLine(t *testing.T) {
 	t.Parallel()
 	metrics := NewMetrics()
 	queue := NewCommandQueue("s-test", 5, time.Hour, nil, slog.Default(), metrics, nil)
-	tickets, _, err := queue.enqueue([]string{"player", "agent", "player"})
+	tickets, _, err := queue.enqueue([]string{"player", "agent", "player"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,13 +192,45 @@ func TestAnswersMatchLinesInOrder(t *testing.T) {
 		answers []int64
 		want    bool
 	}{{nil, false}, {[]int64{8, 10}, false}, {[]int64{11}, false}, {[]int64{11, 11}, true}, {[]int64{9, 12, 14}, true}} {
-		if got := out.Answered(mine, 10*time.Second, c.answers); got != c.want {
+		var answers []Answer
+		for _, cursor := range c.answers {
+			answers = append(answers, Answer{Start: cursor})
+		}
+		if got := out.AnswerIndex(mine, 10*time.Second, answers) >= 0; got != c.want {
 			t.Errorf("answers %v: %v", c.answers, got)
 		}
 	}
 	// The answer to the player's line has left the transcript.
 	player.cursor, out.Start = 3, 10
-	if !out.Answered(mine, 10*time.Second, []int64{11}) {
+	if out.AnswerIndex(mine, 10*time.Second, []Answer{{Start: 11}}) != 0 {
 		t.Error("an unmatched old line blocks new ones")
+	}
+}
+
+func TestSaveKeepsOlderAttemptsBeyondTimeout(t *testing.T) {
+	now := time.Now()
+	earlier := &Ticket{sentAt: now.Add(-time.Minute), cursor: 10, confirmation: state.Saved}
+	later := &Ticket{sentAt: now, cursor: 11, confirmation: state.Saved}
+	out := Output{sends: []*Ticket{earlier, later}}
+	answers := []Answer{{Start: 12, Confirmation: state.Saved}, {Start: 12, Confirmation: state.Saved}}
+	if out.AnswerIndex(later, 10*time.Second, answers[:1]) != -1 || out.AnswerIndex(later, 10*time.Second, answers) != 1 {
+		t.Fatal("a late save confirmation advanced the wrong ticket")
+	}
+}
+
+func TestOldHelpOwnsItsPage(t *testing.T) {
+	now := time.Now()
+	old := &Ticket{sentAt: now.Add(-time.Minute), cursor: 10, help: true, confirmation: state.LairHelp}
+	current := &Ticket{sentAt: now, cursor: 11, help: true, confirmation: state.LairHelp}
+	out := Output{sends: []*Ticket{old, current}}
+	page := Answer{Start: 12, Confirmation: state.LairHelp}
+	if out.AnswerIndex(current, 10*time.Second, []Answer{page}) != -1 ||
+		out.AnswerIndex(current, 10*time.Second, []Answer{page, page}) != 1 {
+		t.Fatal("late page advanced the wrong request")
+	}
+	out.sends = []*Ticket{current}
+	out.PrivateThrough = 12
+	if out.AnswerIndex(current, 10*time.Second, []Answer{page}) != -1 {
+		t.Fatal("matched across private input")
 	}
 }

@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestLastPromptFight(t *testing.T) {
+	const fight = "<185/188зд 100/100ма 150/170дв 176189оп Сколопендра:раненa> "
+	const calm = "<188/188зд 100/100ма 150/170дв 176189оп 31мон 7ч> "
+	for _, text := range []string{"", "Гость говорит вам '" + fight + "'", fight[:25], "(10/10 8/8 4/4 100 |)"} {
+		if LastPromptFight(text) != nil {
+			t.Errorf("unexpected combat evidence in %q", text)
+		}
+	}
+	for text, want := range map[string]bool{calm + "\n" + fight: true, fight + "\n" + calm: false} {
+		if got := LastPromptFight(text); got == nil || *got != want {
+			t.Errorf("expected fight=%v in %q", want, text)
+		}
+	}
+}
+
 func TestParserPromptTupleFromFixture(t *testing.T) {
 	t.Parallel()
 

@@ -132,7 +132,11 @@ paths:
     post:
       operationId: postCommandsEnqueue
       summary: Queue a line or a space-separated route in order
-      description: A route must fit in the remaining queue slots. Rejection queues no steps.
+      description: >
+        A route must fit in the remaining queue slots. Rejection queues no steps.
+        Local gameplay also rejects any route that would reach 45 identical
+        consecutive sends, including pending reservations. HTTP 429 REPEAT_LIMIT
+        is a stop. Never retry automatically. The public terminal is unaffected.
       requestBody:
         required: true
         content:
@@ -216,6 +220,7 @@ components:
             - SESSION_NOT_CONNECTED
             - SESSION_ALREADY_CONNECTED
             - QUEUE_FULL
+            - REPEAT_LIMIT
             - UPSTREAM_UNAVAILABLE
             - INTERNAL_ERROR
         message:
@@ -363,6 +368,7 @@ components:
           seen_at: "2026-03-02T11:12:17.000000000Z"
           partial: false
           stale: true
+          stale_reason: departure
           changes: ["Волчонок уходит на север."]
     FightPayload:
       type: object
@@ -393,7 +399,7 @@ components:
                 type: boolean
         contents:
           type: array
-          description: Lines shown after the exits, with identical ones counted. Can include events that arrived with the room.
+          description: Counted lines after the exits, excluding recognized speech and halo effects. A confirmed death or departure can reduce one count. Check stale.
           items:
             type: object
             required: [text, count]
@@ -405,7 +411,10 @@ components:
               kind:
                 type: string
                 enum: [creature, item]
-                description: Set only when the ANSI color identifies the line.
+                description: Identified by ANSI color, explicit target tags or recognized remains.
+              quest_target:
+                type: boolean
+                description: Explicit [ЦЕЛЬ] on this occupant in a complete, titled, non-stale room description. Never inferred from quest text. Check seen_at before acting.
         seen_at:
           type: string
           format: date-time
@@ -414,7 +423,11 @@ components:
           description: True until the prompt that ends the description arrives.
         stale:
           type: boolean
-          description: True after a creature came or left, a door moved, a fight ended or the character fled. False does not prove nothing changed.
+          description: True when an action or new evidence makes the last room description unreliable. False does not prove nothing changed.
+        stale_reason:
+          type: string
+          description: Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason.
+          enum: [movement_command, attack_command, arrival, departure, occupant_motion, open_close, death, fight_ended, zone_reset_warning, fled, swimming, target_gone, quest_changed, unsupported_prompt]
         changes:
           type: array
           description: Latest arrivals, departures and door changes since seen_at.
@@ -475,6 +488,7 @@ components:
         - $ref: "#/components/schemas/TerminalOutputEvent"
         - $ref: "#/components/schemas/QueueAcceptedEvent"
         - $ref: "#/components/schemas/QueueRejectedEvent"
+        - $ref: "#/components/schemas/QueueRepeatWarningEvent"
         - $ref: "#/components/schemas/QueueSendFailedEvent"
       discriminator:
         propertyName: event
@@ -610,6 +624,21 @@ components:
         queue_depth: 1
         queue_max: 20
         timestamp: "2026-03-02T11:12:16.000000000Z"
+    QueueRepeatWarningEvent:
+      type: object
+      description: Once at 30 consecutive local gameplay writes. No input text.
+      required: [event, session_id, text, timestamp]
+      properties:
+        event:
+          type: string
+          enum: [queue.repeat_warning]
+        session_id:
+          type: string
+        text:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
     QueueRejectedEvent:
       type: object
       required: [event, session_id, text, queue_depth, queue_max, queue_reject_code, timestamp]

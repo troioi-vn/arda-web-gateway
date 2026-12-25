@@ -61,6 +61,9 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	suggestionClient := suggestions.NewOpenRouterClient(cfg.OpenRouterBaseURL, cfg.OpenRouterModel, cfg.OpenRouterAPIKey, cfg.OpenRouterTimeout)
 	suggestionService := suggestions.NewService(logger, suggestionClient, stateService, cfg.SuggestDebounce, cfg.SuggestRecentLines)
 	manager := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID, text string, inbox *state.Inbox) {
+		if inbox != nil {
+			inbox.CharacterName = cfg.CharacterName
+		}
 		if err := stateService.Ingest(sessionID, text, inbox); err != nil {
 			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
 		}
@@ -68,6 +71,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 			suggestionService.IngestTerminal(sessionID, text)
 		}
 	})
+	manager.OnAction = stateService.NoteAction
 	r := &Router{
 		cfg:         cfg,
 		logger:      logger,

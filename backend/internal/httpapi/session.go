@@ -130,6 +130,8 @@ func (r *Router) handleEnqueueCommand(w http.ResponseWriter, req *http.Request) 
 			})
 		case errors.Is(err, gateway.ErrInvalidCommand):
 			writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", err.Error(), nil)
+		case errors.Is(err, gateway.ErrRepeatLimit):
+			writeError(r.logger, w, http.StatusTooManyRequests, requestID, "REPEAT_LIMIT", err.Error(), map[string]any{"repeat_count": status.RepeatCount})
 		case errors.Is(err, gateway.ErrQueueFull):
 			writeError(r.logger, w, http.StatusTooManyRequests, requestID, "QUEUE_FULL", "command queue is full", map[string]any{
 				"session_id":  status.SessionID,

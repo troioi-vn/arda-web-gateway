@@ -148,6 +148,18 @@ describe("Arda terminal", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("shows a repeat warning and refuses a loop without replay", async () => {
+    const user = userEvent.setup();
+    const field = open();
+    Socket.current.emit("queue.repeat_warning", { text: "Остановите цикл." });
+    expect(screen.getByRole("log")).toHaveTextContent("Остановите цикл.");
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "REPEAT_LIMIT" } }, { status: 429 }));
+    await user.keyboard("где поползень{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent("Лимит повторов");
+    expect(field).toHaveValue("где поползень");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves rejected input and shows errors without replay", async () => {
     const user = userEvent.setup();
     const field = open();
