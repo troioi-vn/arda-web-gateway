@@ -35,14 +35,21 @@ func NewService(sqlitePath string, logger *slog.Logger) *Service {
 	return svc
 }
 
-func (s *Service) Ingest(sessionID, text string) error {
+func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
 	s.ingestMu.Lock()
 	defer s.ingestMu.Unlock()
 	if sessionID != s.sessionID {
 		s.sessionID = sessionID
 		s.parser = NewParser()
 	}
+	// Only the live parser receives an inbox. Replaying history to evaluate
+	// until or stop_on must never duplicate a notification.
+	s.parser.inbox = inbox
 	delta := s.parser.Feed(text)
+	s.parser.inbox = nil
+	if inbox == nil {
+		s.parser.skipAlert = s.parser.pending.text != ""
+	}
 	if delta.Empty() {
 		return nil
 	}

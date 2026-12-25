@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 	"github.com/google/uuid"
 	"golang.org/x/text/encoding/charmap"
 )
@@ -66,7 +67,7 @@ type Manager struct {
 	queueInterval time.Duration
 	queueMaxDepth int
 	dial          DialFunc
-	onTerminal    func(sessionID, text string)
+	onTerminal    func(sessionID, text string, inbox *state.Inbox)
 
 	session session
 	clients map[chan TerminalEvent]struct{}
@@ -79,9 +80,10 @@ type session struct {
 	privateInput bool
 	lastActivity time.Time
 	queue        *CommandQueue
+	inbox        state.Inbox // Populated only by the local terminal parser.
 }
 
-func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(string, string)) *Manager {
+func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(string, string, *state.Inbox)) *Manager {
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: 8 * time.Second}).DialContext
 	}
@@ -201,6 +203,7 @@ type Receipt struct {
 	Cursor  int64
 	Queued  int
 	Tickets []*Ticket
+	Unread  *state.Unread
 }
 
 func (m *Manager) EnqueueBrowser(expected, command string, literal bool) (Status, error) {
@@ -304,6 +307,9 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	s.lastActivity = time.Now().UTC()
 	receipt.Status = m.statusLocked()
 	receipt.QueueDepth = depth
+	if fromMCP {
+		receipt.Unread = m.unreadLocked()
+	}
 	receipt.Queued = len(commands)
 	receipt.Tickets = tickets
 	message := "command queued"
@@ -314,6 +320,30 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	event.QueueDepth = depth
 	m.broadcastLocked(event)
 	return receipt, nil
+}
+
+func (m *Manager) unreadLocked() *state.Unread {
+	if m.onTerminal == nil {
+		return nil
+	}
+	unread := m.session.inbox.Snapshot()
+	return &unread
+}
+
+// A disconnect leaves the final output readable until the next connection.
+func (m *Manager) Ack(sessionID string, through int64) (*state.Unread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.onTerminal == nil || sessionID == "" || m.session.id != sessionID {
+		return nil, ErrSessionNotConnected
+	}
+	if m.session.privateInput {
+		return nil, ErrPrivateInput
+	}
+	if err := m.session.inbox.Ack(through); err != nil {
+		return nil, err
+	}
+	return m.unreadLocked(), nil
 }
 
 func (m *Manager) readUpstream(id string, conn net.Conn) {
@@ -351,7 +381,13 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 			if text != "" {
 				m.session.lastActivity = time.Now().UTC()
 				if m.onTerminal != nil {
-					m.onTerminal(id, text)
+					// Echo can switch on and off within one read. Never offer
+					// private data to the inbox, even on a transition.
+					inbox := &m.session.inbox
+					if private || filter.privateData {
+						inbox = nil
+					}
+					m.onTerminal(id, text, inbox)
 				}
 				m.output.append(text)
 				m.publishLocked("terminal.output", text)

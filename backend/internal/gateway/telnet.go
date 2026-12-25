@@ -22,9 +22,11 @@ type TelnetFilter struct {
 	state        int
 	optionVerb   byte
 	PrivateInput bool
+	privateData  bool // This read contained bytes while server echo was enabled.
 }
 
 func (f *TelnetFilter) Filter(data []byte) []byte {
+	f.privateData = false
 	if len(data) == 0 {
 		return nil
 	}
@@ -58,6 +60,9 @@ func (f *TelnetFilter) Filter(data []byte) []byte {
 			}
 		case telnetStateSkipOption:
 			if b == 1 && (f.optionVerb == telnetWILL || f.optionVerb == telnetWONT) {
+				if f.PrivateInput && len(out) > 0 {
+					f.privateData = true
+				}
 				f.PrivateInput = f.optionVerb == telnetWILL
 			}
 			f.state = telnetStateData

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 )
 
 // The manager lock protects subscription, replay and live delivery together.
@@ -104,6 +106,7 @@ type Output struct {
 	Text      string
 	Cursor    int64
 	Truncated bool
+	Unread    *state.Unread
 	// Everything retained, including what precedes the requested cursor.
 	// History[i] has the cursor Start+i+1.
 	History []string
@@ -154,7 +157,7 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 	return Output{
 		Status: m.statusLocked(), Text: strings.Join(t.chunks[offset:], ""),
 		Cursor: t.cursor, Truncated: missed && after != 0,
-		History: slices.Clone(t.chunks), Start: start, sends: slices.Clone(t.sends),
+		Unread: m.unreadLocked(), History: slices.Clone(t.chunks), Start: start, sends: slices.Clone(t.sends),
 	}, t.changed
 }
 

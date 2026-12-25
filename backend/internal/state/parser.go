@@ -82,6 +82,8 @@ func (d Delta) Empty() bool {
 }
 
 type Parser struct {
+	inbox         *Inbox
+	skipAlert     bool // A partial line began during private input.
 	ansi          ansiReader
 	pending       styled // incomplete line or prompt, scoped to this connection
 	block         blockStart
@@ -161,6 +163,10 @@ func (p *Parser) parseClean(cleaned styled) Delta {
 }
 
 func (p *Parser) endBlock(prompt string, delta *Delta) {
+	if p.inbox != nil {
+		p.inbox.inEffects = false
+	}
+	p.skipAlert = false
 	delta.Prompt = parsePrompt(prompt)
 	fought := p.fight != nil
 	p.fight = parseFight(prompt)

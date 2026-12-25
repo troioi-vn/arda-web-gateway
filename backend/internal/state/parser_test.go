@@ -129,10 +129,10 @@ func TestIncompletePromptAndRoomNoise(t *testing.T) {
 
 func TestSessionDoesNotInheritPendingRoomOrPrompt(t *testing.T) {
 	s := &Service{parser: NewParser(), store: newMemoryStore()}
-	if err := s.Ingest("one", "Первый зал.\n<9/10зд "); err != nil {
+	if err := s.Ingest("one", "Первый зал.\n<9/10зд ", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Ingest("two", "1/2ма 3/4дв 5оп>\nВыходы: юг.\n"); err != nil {
+	if err := s.Ingest("two", "1/2ма 3/4дв 5оп>\nВыходы: юг.\n", nil); err != nil {
 		t.Fatal(err)
 	}
 	if snap, found, err := s.Snapshot(); err != nil || found {

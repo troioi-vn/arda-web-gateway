@@ -57,6 +57,17 @@ origins, expire just the closed browser and verify local-only routes are absent.
   disconnects wake all readers. Capture the send cursor under the manager lock
   before enqueueing. A timeout returns partial output without resending.
   Read results contain no gateway-generated command echoes.
+- Only the local live parser records complete lines in the session inbox.
+  It sees the last described room at that point in the stream, even when the
+  next room arrives in the same read. Transcript replay leaves the inbox alone.
+  Skip private chunks and their partial lines. Store no notifications in SQLite
+  and send none to WebSocket subscribers outside the ordinary terminal stream.
+- Clone the 32-entry inbox under the manager lock with each output or immediate
+  send receipt. Each occurrence gets a session-local ID. For repeats, store the
+  last ID and count so acknowledging an older snapshot can split the run.
+  The gap before the oldest retained occurrence counts unacknowledged losses.
+  Bound each displayed line to 512 runes plus an ellipsis. Keep separate zone
+  warnings so that a later visit never changes an earlier warning's location.
 - `until` and `stop_on` only end a wait or drop unsent lines. They never choose
   or send a command. Both replay the retained transcript through the state parser,
   starting before the cursor. A prompt split around the cursor still counts, and

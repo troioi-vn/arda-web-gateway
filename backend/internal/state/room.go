@@ -151,6 +151,10 @@ func (r *Room) clone() *Room {
 // scanLine updates the room and position from one complete line.
 func (p *Parser) scanLine(raw styled, delta *Delta) {
 	line := strings.TrimSpace(raw.text)
+	if p.inbox != nil && !p.skipAlert {
+		p.inbox.record(line, p.room)
+	}
+	p.skipAlert = false
 	if line == "" {
 		return
 	}
