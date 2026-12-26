@@ -1,0 +1,137 @@
+package httpapi
+
+import (
+	"slices"
+	"testing"
+)
+
+const (
+	trackCalm = "<253/290зд 337/395ма 181/263дв 3240594оп 4715мон 10ч> "
+	trackWolf = "<253/290зд 337/395ма 181/263дв 3240594оп Волк:абсолютно здоров> "
+	trailEast = "Следы уходЯт на восток.\n"
+	oldField  = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nСераЯ ворона раздраженно каркает.\n"
+	newField  = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nЗеленый початок лежит здесь.\n"
+)
+
+func track(a *agent, wait int, commands ...string) readResult {
+	return a.call("send", args{"session_id": a.id, "commands": commands, "stop_on": args{"fight_starts": true}, "wait_ms": wait})
+}
+
+func TestTrackReply(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply, outcome, reason string
+	}{
+		"trail":            {trailEast + trackCalm, "trail_found", ""},
+		"after a newline":  {"\n" + trailEast + trackCalm, "trail_found", ""},
+		"nothing":          {"Вы не нашли ни одного похожего следа.\n" + trackCalm, "no_trail", ""},
+		"unknown wording":  {"Следы обрываютсЯ.\n" + trackCalm, "", ""},
+		"attack comes too": {trailEast + trackWolf, "trail_found", "fight_starts"},
+		"attack instead":   {"\nУкус волка задевает вас.\n" + trackWolf, "", "fight_starts"},
+		"quote":            {"\nГость говорит '" + trailEast[:len(trailEast)-1] + "'\n" + trackCalm, "", "wait_expired"},
+		"tick":             {trackCalm, "", "wait_expired"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAgent(t)
+			a.settle(trackCalm)
+			a.upstream.SetResponse("выследить волк", tc.reply)
+			b := track(a, 500, "выследить волк").Batch
+			if b.ReplyOutcome != tc.outcome || b.Completed != (tc.reason == "") || !b.Completed && !slices.Equal(b.Reasons, []string{tc.reason}) {
+				t.Fatalf("%+v", b)
+			}
+			a.sent()
+		})
+	}
+}
+
+// The game answers выследить at once and holds the next line instead.
+func TestCommandAfterTrackIsLate(t *testing.T) {
+	a := newAgent(t)
+	a.settle(trackCalm)
+	a.upstream.SetResponse("спра выследить", "")
+	a.upstream.SetResponse("выследить волк", trailEast+trackCalm)
+	if b := track(a, 1000, "выследить волк").Batch; !b.Completed || b.Timing != nil {
+		t.Fatalf("%+v", b)
+	}
+	b := track(a, 200, "спра выследить").Batch
+	if !b.ReplyPending || b.ReplyToken == "" || b.Timing.HeldBy != "выследить" || b.Timing.Phase != "no_output" {
+		t.Fatalf("%+v %+v", b, b.Timing)
+	}
+	// The page mentions trails, but a page never answers a hunt. A wolf attacks
+	// before the late page is read, and that takes priority.
+	a.settle("\nИспользование:  выследить <персонаж>\n\nСледы уходЯт на восток.\n\n" + trackWolf)
+	r := a.call("read", args{"reply_token": b.ReplyToken, "wait_ms": 500})
+	if r.ReplyStatus != "interrupted" || r.Wake == nil || !slices.Contains(r.Wake.Reasons, "fight_starts") {
+		t.Fatalf("%+v", r)
+	}
+	if got := a.sent(); !slices.Equal(got, []string{"выследить волк", "спра выследить"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestLateTrailNeverMoves(t *testing.T) {
+	a := newAgent(t)
+	a.settle(oldField + trackCalm)
+	a.upstream.SetResponse("выследить волк", "")
+	a.upstream.SetResponse("восток", "")
+	first := track(a, 200, "выследить волк").Batch
+	if !first.ReplyPending || first.ReplyToken == "" || first.Timing.HeldBy != "" {
+		t.Fatalf("%+v %+v", first, first.Timing)
+	}
+	a.settle(trailEast + trackCalm)
+	if r := a.call("read", args{"reply_token": first.ReplyToken}); r.ReplyStatus != "matched" || r.ReplyOutcome != "trail_found" {
+		t.Fatalf("%+v", r)
+	}
+	// The step stays pending, and a second trail cannot stand in for a room.
+	r := track(a, 200, "восток", "скан")
+	b := r.Batch
+	if !b.ReplyPending || b.Timing.HeldBy != "выследить" || len(b.Dropped) != 1 || !r.State.Room.Stale || r.State.Room.StaleReason != "movement_command" {
+		t.Fatalf("%+v %+v", b, r.State.Room)
+	}
+	a.settle(trailEast + trackCalm)
+	if r = a.call("read", args{"reply_token": b.ReplyToken, "wait_ms": 100}); r.ReplyStatus != "pending" || r.State.Room.StaleReason != "movement_command" {
+		t.Fatalf("%+v", r)
+	}
+	// Same title, different room. Only the new description is current.
+	a.settle(newField + trackCalm)
+	r = a.call("read", args{"reply_token": b.ReplyToken, "wait_ms": 500})
+	if r.ReplyStatus != "matched" || r.ReplyOutcome != "room_shown" || r.State.Room.Stale || len(r.State.Room.Contents) != 1 || r.State.Room.Contents[0].Text != "Зеленый початок лежит здесь." {
+		t.Fatalf("%+v %+v", r, r.State.Room)
+	}
+	if got := a.sent(); !slices.Equal(got, []string{"выследить волк", "восток"}) {
+		t.Fatal(got)
+	}
+}
+
+// A late answer to смотреть describes the room being left.
+func TestLateLookLeavesMoveStale(t *testing.T) {
+	a := newAgent(t)
+	a.settle(oldField + trackCalm)
+	a.upstream.SetResponse("смотреть", "")
+	a.upstream.SetResponse("восток", "")
+	track(a, 150, "смотреть")
+	b := track(a, 150, "восток").Batch
+	a.settle(oldField + trackCalm)
+	if room := a.call("read", args{}).State.Room; !room.Stale || room.StaleReason != "movement_command" {
+		t.Fatalf("%+v", room)
+	}
+	a.settle(newField + trackCalm)
+	r := a.call("read", args{"reply_token": b.ReplyToken, "wait_ms": 500})
+	if r.ReplyStatus != "matched" || r.State.Room.Stale {
+		t.Fatalf("%+v %+v", r, r.State.Room)
+	}
+	a.sent()
+}
+
+// An unanswered hunt cannot take the room that answers the next move.
+func TestRoomPassesUnansweredTrack(t *testing.T) {
+	a := newAgent(t)
+	a.settle(oldField + trackCalm)
+	a.upstream.SetResponse("выследить волк", "")
+	track(a, 150, "выследить волк")
+	a.upstream.SetResponse("восток", newField+trackCalm)
+	r := track(a, 1000, "восток")
+	if !r.Batch.Completed || r.Batch.ReplyOutcome != "room_shown" || r.State.Room.Stale {
+		t.Fatalf("%+v %+v", r.Batch, r.State.Room)
+	}
+	a.sent()
+}

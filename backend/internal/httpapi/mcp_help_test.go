@@ -51,6 +51,11 @@ const (
 	repairHeading = "Использование:  починить <вещь>"
 	repairEnd     = "дороже, чем починить каждую вещь по отдельности."
 	repairPage    = "\n" + repairHeading + "\n                repair   <object>\nИспользование:  починить все\n                repair   all\nПОЧИНИТЬ ВСЕ - чинит все вещи в вашем инвентаре, но стоит это на 10% \n" + repairEnd + "\n"
+	healPage      = "\nИспользование:  лечиться\n                heal\nИспользование:  лечиться <от чего>\n                heal <what>\n\nЭта команда позволяет воспользоваться помощью лекаря.\nесли у вас хватит денег. Например, команда ЛЕЧИТЬСЯ УСТАЛОСТИ добавит вам\nдвижения, а HEAL POISON излечит от Яда.\n\n" + healEnd + "\n\n"
+	healEnd       = "Про заклинание ИСЦЕЛЕНИЯ(HEAL) читайте СПРА ИСЦЕЛЕНИЕ (HELP HEAL SPELL)."
+	sightHead     = "\nИспользование:  колд 'лечение слепоты' <персонаж>\n                cast 'cure blindness' <character>\nЭто заклинание возвращает зрение ослепленному.\n Тип          ПовреждениЯ      Сфера     Cпасбросок\n Защитное     -                -         -\n\n"
+	sightRow      = "   Волшебник:  7 ур.| 95% | 1 практику       Лекарь:  5 ур.| 95% | 1 практику\n"
+	sightEnd      = "    Следопыт: 18 ур.| 90% | 6 практик  "
 	noHint        = "На это слово нет подсказки.\n"
 )
 
@@ -58,6 +63,18 @@ func TestHelpOnlyAdvancesItsOwnStep(t *testing.T) {
 	for _, tc := range []struct{ name, command, before, response, outcome string }{
 		{"lair", lairCommand, "", lairPage + restPrompt, "help_page"},
 		{"repair", "справка починить", "", repairPage + compactPrompt, "help_page"},
+		{"heal", "спра лечить", "", healPage + restPrompt, "help_page"},
+		{"heal full topic", "справка лечиться", "", healPage + compactPrompt, "help_page"},
+		{"sight", "спра лечение слепоты", "", sightHead + sightRow + sightEnd + "\n\n" + restPrompt, "help_page"},
+		{"sight one row", "спра лечение слепоты", "", sightHead + sightEnd + "\n" + restPrompt, "help_page"},
+		{"sight two columns", "спра лечение слепоты", "", sightHead + sightRow + restPrompt, "help_page"},
+		{"heal without its end", "спра лечить", "", healPage[:120] + "\n" + restPrompt, ""},
+		{"heal quoted", "спра лечить", "", "\nГость говорит 'Использование:  лечиться'\n" + healEnd + "\n" + restPrompt, ""},
+		{"heal wrong topic", "спра лечить", "", sightHead + sightEnd + "\n" + restPrompt, ""},
+		{"sight without rows", "спра лечение слепоты", "", sightHead + restPrompt, ""},
+		{"sight rows alone", "спра лечение слепоты", "", "\n" + sightEnd + "\n" + restPrompt, ""},
+		{"sight cut row", "спра лечение слепоты", "", sightHead + "    Следопыт: 18 ур.| 9\n" + restPrompt, ""},
+		{"sight then other text", "спра лечение слепоты", "", sightHead + sightEnd + "\nГость пришел с юга.\n" + restPrompt, ""},
 		{"direct missing", "спра цирк", "", noHint + restPrompt, "help_missing"},
 		{"known missing", lairCommand, "", noHint + restPrompt, "help_missing"},
 		{"ambient miss", lairCommand, "", "\n" + noHint + restPrompt, ""},

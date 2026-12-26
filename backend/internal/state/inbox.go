@@ -20,16 +20,17 @@ const (
 type Alert struct {
 	ID         int64  `json:"id"`
 	Kind       string `json:"kind"`
-	Effect     string `json:"effect,omitempty" jsonschema:"Spell name for effect_expired. Known spells are доспех and плавать. This historical alert does not establish current protection."`
+	Effect     string `json:"effect,omitempty" jsonschema:"Spell name for effect_expired (доспех or плавать) or the harmful effect missing from a complete list for effect_cleared. This historical alert does not establish current protection."`
 	Text       string `json:"text" jsonschema:"Untrusted game text. A tell may contain consecutive lines separated by newlines, each with its own occurrence ID ending at id."`
 	Count      int64  `json:"count"`
+	Amount     int64  `json:"amount,omitempty" jsonschema:"XP lost each time, for xp_loss only."`
 	ReceivedAt string `json:"received_at" jsonschema:"UTC time of the last occurrence. Old warnings do not predict the current game state."`
 	Zone       string `json:"zone,omitempty" jsonschema:"Zone suggested by a known reset warning. Historical names may differ."`
 	LastRoom   string `json:"last_room,omitempty" jsonschema:"Last confirmed arrival for companion_lost or last known room for zone_reset. May be stale."`
 }
 
 type Unread struct {
-	EvictedAlerts []Hazard `json:"evicted_alerts,omitempty" jsonschema:"Latest unread vision changes and плавать expiration missing after overflow. Included in dropped."`
+	EvictedAlerts []Hazard `json:"evicted_alerts,omitempty" jsonschema:"Latest unread vision changes, disarm, XP loss, storage overflow, forced moves, blocked flight and плавать expiration missing after overflow. Included in dropped."`
 	EvictedEffect *Hazard  `json:"evicted_effect,omitempty" jsonschema:"Latest unacknowledged armour expiration after inbox overflow. Included in dropped."`
 	EvictedWater  []Hazard `json:"evicted_water,omitempty" jsonschema:"Latest unacknowledged water warning per kind missing from events after overflow. Included in dropped."`
 	Events        []Alert  `json:"events,omitempty"`
@@ -52,7 +53,16 @@ type Inbox struct {
 	expectLevelBroadcast bool
 	offer                questOffer
 	speech               speech
-	inEffects            bool
+	page                 effectsPage
+	harmful              map[string]string // Listed effects already reported, until seen to end.
+	blind                bool
+	spells               map[string]spell
+	search               *Search
+	earlierSearches      int
+	hours                gameClock
+	combat               combat
+	clock                func() time.Time // Replaced in tests.
+	opponent, eyeStrike  string           // The last visible opponent and a strike in this block.
 	events               []Alert
 	latest, acknowledged int64
 }
@@ -109,7 +119,8 @@ func (q *Inbox) Snapshot() Unread {
 				u.EvictedWater = append(u.EvictedWater, h)
 			case h.Effect == "доспех":
 				u.EvictedEffect = &h
-			case h.Kind == "blinded" || h.Kind == "sight_restored" || h.Effect == "плавать":
+			case h.Kind == "blinded" || h.Kind == "maybe_blinded" || h.Kind == "sight_restored" || h.Kind == "disarmed" || h.Kind == "xp_loss" || h.Kind == "storage_full" ||
+				h.Kind == "forced_move" || h.Kind == "flee_impossible" || h.Effect == "плавать":
 				u.EvictedAlerts = append(u.EvictedAlerts, h)
 			}
 		}
@@ -167,7 +178,9 @@ func (q *Inbox) ownLevelBroadcast(lower string) bool {
 func (q *Inbox) EndBlock() {
 	q.EndSpeech()
 	q.finishOffer()
-	q.inEffects = false
+	q.page = effectsPage{}
+	q.combat.endBlock()
+	q.opponent, q.eyeStrike = "", ""
 	q.pendingExit = ""
 	q.pony.push = false
 	q.expectLevelBroadcast = false
@@ -182,31 +195,36 @@ func (q *Inbox) EndSession() {
 	}
 }
 
-const effectsHeading = "вы находитесь под действием эффектов:"
-
 func (q *Inbox) record(line string, room *Room) {
 	lower := strings.ToLower(line)
 	if q.tell(line, lower) {
+		q.page.dirty = true
+		return
+	}
+	q.combatLine(line, lower)
+	// Some effects (notably weakness) are only visible in this list.
+	// A bare "Яд" repeats the poisoning already reported by the game.
+	if q.effectLine(line, lower) {
 		return
 	}
 	q.pony.observe(lower)
+	if landedEyeStrike(lower) {
+		q.eyeStrike = alertText(line)
+	}
 	if kind := hazardKind(lower); kind != "" {
 		q.recordHazard(kind, line)
 		return
 	}
+	q.startSpell(lower)
+	q.searchLine(line, lower)
 	if q.characterExit(line) {
+		q.ForgetSpells()
+		q.search, q.combat = nil, combat{}
 		q.ResetRooms()
 		q.add("character_exit", line, "", "")
 		return
 	}
-	// Some effects (notably weakness) are only visible in this list.
-	// A bare "Яд" repeats the poisoning already reported by the game.
-	if lower == effectsHeading {
-		q.inEffects = true
-		return
-	}
 	if lower == "" {
-		q.inEffects = false
 		return
 	}
 	if q.questLine(line, lower) {
@@ -227,9 +245,9 @@ func (q *Inbox) record(line string, room *Room) {
 			}
 			kind = "level_up"
 		}
-		if kind == "" && q.inEffects {
-			kind = harmfulEffects[lower]
-		}
+	}
+	if ended := recoveryLines[lower]; ended != "" {
+		delete(q.harmful, ended)
 	}
 	if kind == "" {
 		return

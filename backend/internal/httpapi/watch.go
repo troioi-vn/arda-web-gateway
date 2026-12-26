@@ -9,14 +9,19 @@ import (
 )
 
 // Reads watch for new observations. A paced send also checks for matching
-// unread water, blindness or spell warnings at admission. Unconditional sends bypass both.
+// unread water, blindness, disarm or spell warnings at admission. Unconditional sends bypass both.
 type HazardInput struct {
-	Blinded       bool `json:"blinded,omitempty" jsonschema:"Explicit blindness warning. Unread warnings also wake a cursorless read and block a guarded send, even if sight was later restored."`
-	SightRestored bool `json:"sight_restored,omitempty" jsonschema:"A new explicit message says the character can see again."`
-	EffectExpired bool `json:"effect_expired,omitempty" jsonschema:"The доспех or плавать spell expired. An unread expiration also wakes a cursorless read or blocks a guarded batch before its first command."`
-	InWater       bool `json:"in_water,omitempty" jsonschema:"Waves drain movement or the rider falls into the water."`
-	Swimming      bool `json:"swimming,omitempty" jsonschema:"The game reports swimming in a direction. The cause is unknown."`
-	Fled          bool `json:"fled,omitempty" jsonschema:"The character flees combat, voluntarily or automatically."`
+	Blinded        bool `json:"blinded,omitempty" jsonschema:"Explicit blindness, or maybe_blinded when an eye strike is followed by a known opponent turning into Кто-то. The reason tells them apart. Unread warnings also wake a cursorless read and block a guarded send, even if sight was later restored."`
+	Disarmed       bool `json:"disarmed,omitempty" jsonschema:"An opponent knocks a weapon out of the character's hands. The game does not say which hand, so check both with экипировка. Unread warnings also wake a cursorless read and block a guarded send, even if the weapon was picked up later."`
+	SightRestored  bool `json:"sight_restored,omitempty" jsonschema:"A new explicit message says the character can see again."`
+	EffectExpired  bool `json:"effect_expired,omitempty" jsonschema:"The доспех or плавать spell expired. An unread expiration also wakes a cursorless read or blocks a guarded batch before its first command."`
+	InWater        bool `json:"in_water,omitempty" jsonschema:"Waves drain movement or the rider falls into the water."`
+	Swimming       bool `json:"swimming,omitempty" jsonschema:"The game reports swimming in a direction. The cause is unknown."`
+	XPLoss         bool `json:"xp_loss,omitempty" jsonschema:"The game takes experience away, as for a recall during combat. New lines only. Does not prove that the recall worked. The cost of a flight is part of fled."`
+	ForcedMove     bool `json:"forced_move,omitempty" jsonschema:"The character falls through the ground into an unseen place. state.room has no exits until the next description, so do not follow the old route. New lines only."`
+	FleeImpossible bool `json:"flee_impossible,omitempty" jsonschema:"The game says there is nowhere to flee. The fight goes on. New lines only."`
+	StorageFull    bool `json:"storage_full,omitempty" jsonschema:"Кладовщик carries an item out because the room holds too many. Text names the item, with one event per item. New lines only. Nothing is picked up automatically."`
+	Fled           bool `json:"fled,omitempty" jsonschema:"The character flees combat, voluntarily or automatically."`
 }
 
 func (in HazardInput) watches(kind string) bool {
@@ -27,10 +32,20 @@ func (in HazardInput) watches(kind string) bool {
 		return in.Swimming
 	case "fled":
 		return in.Fled
+	case "xp_loss":
+		return in.XPLoss
+	case "forced_move":
+		return in.ForcedMove
+	case "flee_impossible":
+		return in.FleeImpossible
+	case "storage_full":
+		return in.StorageFull
 	case "effect_expired":
 		return in.EffectExpired
-	case "blinded":
+	case "blinded", "maybe_blinded":
 		return in.Blinded
+	case "disarmed":
+		return in.Disarmed
 	case "sight_restored":
 		return in.SightRestored
 	}
@@ -63,6 +78,7 @@ type untilInput struct {
 	FightStarts   bool `json:"fight_starts,omitempty" jsonschema:"A fight is on."`
 	FightEnds     bool `json:"fight_ends,omitempty" jsonschema:"No fight is on. Cannot be combined with fight_starts."`
 	Incapacitated bool `json:"incapacitated,omitempty" jsonschema:"The character is stunned, unconscious or dies."`
+	SearchDone    bool `json:"search_done,omitempty" jsonschema:"The last искать or копать sent on this connection gives its result, not merely its start. An interrupted dig counts. Use after=search.after from the send. Without after, a result from the last minute returns at once. See search.status."`
 }
 
 type stopInput struct {
@@ -71,7 +87,7 @@ type stopInput struct {
 	FightStarts   bool `json:"fight_starts,omitempty" jsonschema:"A fight starts. If one is already on, nothing is sent."`
 	FightEnds     bool `json:"fight_ends,omitempty" jsonschema:"The fight ends, or the game says there is none."`
 	HPBelow       *int `json:"hp_below,omitempty" jsonschema:"Known HP strictly below N, same as until.hp_below. If already below, nothing is sent."`
-	MoveBlocked   bool `json:"move_blocked,omitempty" jsonschema:"A move fails due to a missing or blocked exit, posture, exhaustion or a riding restriction. A confirmed колд возврат failure always stops paced sends."`
+	MoveBlocked   bool `json:"move_blocked,omitempty" jsonschema:"A move fails due to a missing or blocked exit, a fall while climbing, posture, exhaustion or a riding restriction. A confirmed колд возврат failure always stops paced sends."`
 	TooTired      bool `json:"too_tired,omitempty" jsonschema:"The character or mount is too tired to move."`
 	TargetGone    bool `json:"target_gone,omitempty" jsonschema:"The game finds no such target, or there is no fight for the skill."`
 }
@@ -275,7 +291,9 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 				}
 				previousPrompt = cursor
 				if event.Reply {
-					if event.RecallFailure != "" {
+					if event.Fall != "" {
+						outcome = state.Event{Kind: state.Fell, Line: event.Fall}
+					} else if event.RecallFailure != "" {
 						outcome = state.Event{Kind: state.RecallBlocked, Line: event.RecallFailure}
 					} else if event.SpellFailure != "" {
 						outcome = state.Event{Kind: state.SpellFailed, Line: event.SpellFailure}
@@ -291,7 +309,7 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 					}
 					answers.prompts = append(answers.prompts, gateway.Answer{
 						Stood: event.Stood, RoomShown: event.RoomShown, Effects: event.Effects,
-						NoEffects: event.NoEffects, SpellFailed: event.SpellFailure != "",
+						NoEffects: event.NoEffects, SpellFailed: event.SpellFailure != "", LashHit: event.LashHit, Climb: event.Climb, Fell: event.Fall != "", SearchBegan: event.SearchBegan, Trail: event.Trail, Page: event.Page, Refused: event.Refused,
 						Start: start, Empty: event.Empty, Confirmation: event.Confirmation, RecallFailed: event.RecallFailure != "",
 					})
 				}

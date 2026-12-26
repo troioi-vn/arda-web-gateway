@@ -29,8 +29,9 @@ type Ticket struct {
 	sent                                  bool
 	blank                                 bool
 	confirmation                          state.Confirmation
-	recall, spell                         bool
-	help                                  bool
+	recall, spell, lash, attack, climb    bool
+	help, search, dig, track, bury        bool
+	topic                                 state.HelpQuery // Hashed, for a help request only.
 	info, stand, direction, look, effects bool
 	sentAt                                time.Time
 	cursor                                int64
@@ -213,16 +214,21 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 				ticket.confirmation = state.ZoneList
 			case "колд возврат":
 				ticket.recall = true
-			case "спра толкать", "справка толкать":
-				ticket.confirmation = state.PushHelp
-			case "спра разбойничье логово", "справка разбойничье логово":
-				ticket.confirmation = state.LairHelp
-			case "спра починить", "справка починить":
-				ticket.confirmation = state.RepairHelp
 			}
-			verb, _, _ := strings.Cut(normalized, " ")
+			verb, rest, _ := strings.Cut(normalized, " ")
 			ticket.spell = verb == "колд" || verb == "колдовать"
+			spell, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+			ticket.lash = ticket.spell && spell == "электрокнут"
+			ticket.attack = verb == "убить"
+			ticket.climb = verb == "лезть" || verb == "climb"
+			ticket.search = verb == "искать" || verb == "search"
+			ticket.track = verb == "выследить" || verb == "track"
+			ticket.bury = verb == "закопать" || verb == "bury"
+			ticket.dig = verb == "копать" || verb == "dig"
 			ticket.help = verb == "спра" || verb == "справка"
+			if ticket.help {
+				ticket.confirmation, ticket.topic = state.HelpTopic(rest), state.NewHelpQuery(rest)
+			}
 			ticket.info = ticket.help || normalized == "запись дата" || normalized == "надеть шарик"
 			ticket.stand = normalized == "встать"
 			ticket.direction = IsDirection(normalized)

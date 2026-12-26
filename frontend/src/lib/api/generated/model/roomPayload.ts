@@ -23,7 +23,7 @@ export interface RoomPayload {
   partial: boolean;
   /** True when an action or new evidence makes the last room description unreliable. False does not prove nothing changed. */
   stale: boolean;
-  /** Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. */
+  /** Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. After forced_move the exits and contents are empty, because the character fell into an unseen place. */
   stale_reason?: RoomPayloadStaleReason;
   /** Latest arrivals, departures and door changes since seen_at. */
   changes?: string[];

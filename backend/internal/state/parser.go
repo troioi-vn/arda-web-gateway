@@ -98,6 +98,7 @@ type Parser struct {
 	roomTitle   string
 	publicTitle bool // The title itself must also have arrived outside private input.
 	afterBlank  bool
+	searching   string // The action between its start and its result.
 
 	position string
 	fight    *Fight
@@ -240,7 +241,14 @@ func (p *Parser) endBlock(prompt string, delta *Delta) {
 		p.inbox.Details = promptDetails(prompt)
 		p.inbox.HasPrompt = true
 		p.inbox.finishRoom()
+		p.inbox.noteHour(prompt)
+		fight := parseFight(prompt)
+		// A kill or a new room can also change who we are facing.
+		p.inbox.finishVision(fight, p.death.name != "" || p.room != nil && p.room.Partial)
+		p.inbox.finishEffects(fight)
+		p.inbox.finishCombat(fight, prompt[0] == '<', p.room != nil && p.room.Partial && p.room.Title != "")
 		p.inbox.EndBlock()
+		p.inbox.rememberOpponent(fight)
 	}
 	p.skipAlert = false
 	next := parseFight(prompt)
@@ -270,7 +278,17 @@ func (p *Parser) endBlock(prompt string, delta *Delta) {
 		// An unfinished page cannot fall back to a generic direct reply.
 		block.confirmation = Conflicting
 	}
+	var page *HelpPage
+	if block.confirmation != Conflicting {
+		page = block.page()
+	}
 	p.block = blockStart{}
+	climb, inconclusive := block.climbReply(roomShown)
+	// искать was answered when it began. Its result is nobody's answer.
+	inconclusive = inconclusive || block.searchEnded && block.confirmation == NoConfirmation && !roomShown
+	if roomShown || next != nil {
+		p.searching = ""
+	}
 	switch {
 	case delta.Prompt.HPCurrent <= 0:
 		p.position = PositionUnconscious
@@ -284,8 +302,9 @@ func (p *Parser) endBlock(prompt string, delta *Delta) {
 		p.position = "" // Awake again, but the text doesn't say how.
 	}
 	delta.Events = append(delta.Events, Event{Kind: Prompted, Line: prompt, Prompt: *delta.Prompt, Fight: p.fight,
-		Stood: block.stood, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure,
-		Verdict: block.verdict, Reply: block.reply(), Empty: !block.text,
+		Stood: block.stood, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure, LashHit: block.lashHit,
+		Refused: block.refused, Page: page, Climb: climb, Fall: block.fell, SearchBegan: block.searchBegan, Trail: block.trail,
+		Verdict: block.verdict, Reply: climb || block.reply() && !inconclusive, Empty: !block.text,
 		Confirmation: block.confirmation, RecallFailure: block.recallFailure})
 }
 

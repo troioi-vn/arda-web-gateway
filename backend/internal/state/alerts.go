@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-var harmfulEffects = map[string]string{
-	"слабость": "weakness", "проклятие": "curse", "проклятье": "curse",
-	"паралич": "paralysis", "болезнь": "disease", "чума": "disease",
-}
-
 // Anchor system messages to the entire line. A warning quoted in chat is
 // still just chat. NPCs and players use the same direct-address format.
 func systemLine(forms ...string) *regexp.Regexp {

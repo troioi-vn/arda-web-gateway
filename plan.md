@@ -167,14 +167,15 @@ origins, expire just the closed browser and verify local-only routes are absent.
   verdict and calm prompt to the attack ticket by the target's whole-word
   suffix before sending the next skill. Room adjustment needs stronger
   evidence as described below.
-- A help page may start with a blank line. Match the first and last
-  nonblank lines of a known page in one prompt block. Store only a topic
-  discriminator for `спра` and `справка`. Keep the oldest open ticket in
-  front, including an earlier attempt at the same topic after timeout.
-  The direct standalone no-hint reply has no topic and belongs only to
-  an outstanding help request at the front. Unknown pages, chat and ticks
-  cannot confirm a paced query. Scan the body and closing prompt for stops.
-  Keep ordinary prompt counting independent of this association.
+- Recognize help by shape and topic, not by a list of pages. One block must
+  begin and end with a blank line, contain no chat, weather or other ambient
+  line, and name the topic of the oldest open request. Store hashed word
+  beginnings, never the query. Pages mention each other, so a page that
+  arrives after a timeout belongs to the earlier request for up to a minute,
+  unless its heading names the current one. Six known pages keep their exact
+  first and last lines. The direct standalone no-hint reply has no topic and
+  belongs only to a help request at the front. Scan the body and closing
+  prompt for stops. Keep ordinary prompt counting independent of this.
   Older pages can leave unmatched tickets after an ordinary send. A fresh
   direct reply with the standing confirmation or a titled room and exits can
   bypass a contiguous run of help, board-date and light-equipping tickets
@@ -189,11 +190,46 @@ origins, expire just the closed browser and verify local-only routes are absent.
   The player chooses the template. Never infer a combat format from placeholders.
 - Keep the last public vision warning and restoration separately and
   one expiration per spell. Require whole lines. Reuse the water admission
-  and writer checks for opt-in `blinded` and `effect_expired` stops.
+  and writer checks for opt-in `blinded`, `disarmed` and `effect_expired` stops.
   The wire field `water_ack` carries the session-wide acknowledged ID.
   A cursorless wait includes pending warnings. Restoration is a new event,
   never an implicit acknowledgement. Expiry of `плавать` gives no evidence
   of movement or location. Silence cannot establish active protection.
+- A reply that one command alone can produce may pass over older tickets that
+  could not have produced it. Keep that set explicit. For the electric whip it
+  holds attacks only. The oldest matching cast still owns the reply, and the
+  skipped attack is never reported as answered.
+- Blindness can arrive without a message. Combine a named opponent, a landed
+  eye strike and «Кто-то» within one block of continuous public combat. Give
+  the inference its own kind so nobody mistakes it for the game's statement.
+- A climb can end on a new line. Accept only the full line about the fall, or
+  practice together with a room and exits. Decide `move_blocked` when the
+  prompt closes the reply, so low health in that prompt takes priority.
+- A search answers twice. Tie its result to the last `искать` dispatched, never
+  to a read cursor alone, and drop the claim once another action could have
+  produced the same line. The delayed result answers no later command.
+- XP loss proves neither a recall nor a move. Advise about recalling in
+  combat, after a flight and after an unclear end, and never delay or block the
+  command. Only the deaths of all known opponents under a calm prompt make a
+  victory. One death, blindness or an unexplained blow leaves it unclear. The
+  minute that advice stays visible is a display choice, not a game rule.
+- The delay of `выследить` and `закопать` lands on the next command, not on their
+  own answer. Match a trail to `выследить` only, so a late one can't release a
+  move. An unanswered move keeps the room stale even after a fresh description,
+  since neighbouring rooms often share a title.
+- After a forced move, drop the exits instead of only marking the room stale.
+  Clients act on exits without checking `stale`.
+- Hours in the table of effects follow the hour in the prompt to within one.
+  Estimate from those two alone. Real time since a cast predicts nothing.
+- Weather can precede a plain room title in the same block. Ignore the known
+  complete weather lines as titles and occupants.
+- Time a spell only from the line that starts it. A list proves that it is
+  active, so its first sighting gives a lower bound and repeats never move it.
+  Durations vary by character. Estimates belong to the player's client.
+- Listed effects describe a state, not an event. Remember which ones were
+  reported, independently of ack. Report an end only from a page that runs
+  from its heading to a recognized public prompt with nothing but effect
+  names. A missing name in any other output proves nothing.
 - Water and flight messages can arrive after all command replies. Keep
   one public observation per kind with its occurrence ID and the cursor of
   the closing newline. A matching unread water warning stops a paced batch

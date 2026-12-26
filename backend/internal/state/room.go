@@ -74,6 +74,7 @@ var (
 	socialLine = regexp.MustCompile(`^[\p{L}-]+(?: [\p{L}-]+){0,5} (?:` +
 		`(?:говорит|спрашивает|восклицает|кричит|шепчет|отвечает) ['"«].*['"»]|` +
 		`(?:недоуменно смотрит на вас|презрительно отвернул(?:ся|ась) от вас|улыбнул(?:ся|ась) вам|заплакал[ао]?)\.)$`)
+	barrierLine   = regexp.MustCompile(`^.{1,80} закрыва[ею]т проход(?: .{1,60})?\.$`)
 	haloLine      = regexp.MustCompile(`(?i)^[\p{L}-]+(?: [\p{L}-]+){0,4} окружен[ао]? светящимся ореолом[.!]?$`)
 	remainsLine   = regexp.MustCompile(`(?i)^(?:лужица крови вытекла из чьего-то трупа|(?:отрубленная|отрезанная) (?:нога|рука|голова) [\p{L}-]+(?: [\p{L}-]+){0,4} валяется здесь|труп [\p{L}-]+(?: [\p{L}-]+){0,4} лежит (?:здесь|тут))[.!]?$`)
 	scoreLine     = regexp.MustCompile(`^сложение\s*:`)
@@ -153,9 +154,14 @@ func (r *Room) add(line string, st style, allowTarget bool) {
 	r.Contents = append(r.Contents, item)
 }
 
+const forcedMove = "forced_move"
+
 // A command can make the room unreliable before an answer arrives.
 // Keep the short adjustment window for a confirmed kill only.
 func (r *Room) markStale(reason string) {
+	if r.StaleReason == forcedMove {
+		return // Nothing that follows makes the old room any more current.
+	}
 	r.Stale, r.StaleReason = true, reason
 }
 
@@ -174,6 +180,9 @@ func changeReason(line string) string {
 }
 
 func (r *Room) change(line, reason string) {
+	if r.StaleReason == "movement_command" {
+		reason = r.StaleReason // The doubt about our own place outweighs a passer-by.
+	}
 	r.invalidate(reason)
 	r.Changes = append(r.Changes, line)
 	if extra := len(r.Changes) - maxRoomChanges; extra > 0 {
@@ -215,14 +224,26 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 	if public {
 		p.inbox.record(line, p.room)
 	}
+	lower := strings.ToLower(line)
+	p.block.help.line(line, lower, p.skipAlert)
 	p.skipAlert = false
 	afterBlank := p.afterBlank
 	p.afterBlank = line == ""
 	if line == "" {
 		return
 	}
-	lower := strings.ToLower(line)
 	b := &p.block
+	if action := searchStarts[lower]; action != "" {
+		p.searching, b.searchBegan = action, true
+	} else if result := searchResult(p.searching, lower); result != "" {
+		// An interruption opens the answer to the command that caused it.
+		p.searching, b.searchEnded = "", !b.searchBegan && result != "interrupted"
+	}
+	if climbPractice.MatchString(lower) {
+		b.practised = true
+	} else if climbFall.MatchString(lower) {
+		b.fell = line
+	}
 	if b.helpLine(lower) {
 		b.seenLine = true
 		return
@@ -243,18 +264,23 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 		b.confirmation = Conflicting
 	}
 	if !b.seenLine {
-		b.seenLine = true
+		b.seenLine, b.trail = true, trailReply(lower)
 		switch lower {
 		case effectsHeading:
 			b.effects = true
-		case "вы не находитесь под действием какой-либо магии.":
+		case noEffectsLine:
 			b.effects, b.noEffects = true, true
 		case "на середине фразы волшебная сила покинула вас.", "вы не смогли сконцентрироваться.",
 			"что-то отвлекло вас, и заклинание не удалось.",
+			"что-то отвлекло вас и заклинание не удалось.", // Older logs.
 			"камешек закатился в вашу обувь и помешал сосредоточиться.":
 			if b.newlines == 0 {
 				b.spellFailure = line
 			}
+		case "не удалось.":
+			b.refused = b.newlines == 0
+		default:
+			b.lashHit = b.newlines == 0 && ownLash(lower)
 		}
 	}
 	if tellPrefix.MatchString(lower) || socialLine.MatchString(lower) {
@@ -268,6 +294,8 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 			p.position, p.room, p.death = "", nil, deathEvidence{}
 			if public {
 				p.inbox.ResetRooms()
+				p.inbox.ForgetSpells()
+				p.inbox.combat = combat{}
 			}
 		}
 		if kind == TargetGone && p.room != nil && (p.block.attackTarget != "" || p.room.hasQuestTarget()) {
@@ -278,9 +306,22 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 			return
 		}
 	}
+	if spellStarts[lower] != "" || weatherLines[lower] || trailReply(lower) != "" {
+		return // Neither an occupant nor somebody leaving.
+	}
 	switch hazardKind(lower) {
-	case "in_water", "effect_expired", "blinded", "sight_restored":
+	case "in_water", "effect_expired", "blinded", "sight_restored", "disarmed", "storage_full", "flee_impossible":
 		return // A warning between exits and the prompt is not an occupant.
+	case "forced_move":
+		// We fell somewhere without a title or exits. The old exits are gone,
+		// and so is the old location. Only the next description restores them.
+		p.roomTitle, p.publicTitle = "", false
+		delta.Location, delta.clearLocation = "", true
+		if p.room != nil {
+			p.room.invalidate(forcedMove)
+			p.room.Exits, p.room.Contents = []Exit{}, []RoomLine{}
+		}
+		return
 	case "swimming":
 		p.roomTitle, p.publicTitle = "", false
 		if p.room != nil {
@@ -321,6 +362,11 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 	}
 	st, uniform := raw.dominant()
 	change := changeReason(line)
+	// "(Серая Аура)Ель закрывает проход своими ветвями." stands in the room
+	// and closes no door. Nobody who acts is shown with an aura.
+	if change == "open_close" && (occupantTags.FindString(line) != "" || p.room != nil && p.room.Partial && barrierLine.MatchString(lower)) {
+		change = ""
+	}
 	switch {
 	case strings.HasPrefix(lower, "выходы:"), strings.HasPrefix(lower, "exits:"):
 		if public {
@@ -378,7 +424,7 @@ func (p *Parser) scanLine(raw styled, delta *Delta) {
 	default:
 		// A second room can follow the first without an intervening prompt.
 		// Keep ordinary contents until new exits actually confirm the title.
-		partial := p.room != nil && p.room.Partial
+		partial := p.room != nil && p.room.Partial && p.room.StaleReason != forcedMove
 		if partial {
 			// A long stack of coloured markers can outweigh the occupant.
 			// Classify the body independently, retaining the whole line.

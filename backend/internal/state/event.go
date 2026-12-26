@@ -17,6 +17,8 @@ const (
 	PushHelp
 	LairHelp
 	RepairHelp
+	HealHelp
+	BlindnessHelp
 	MissingHelp
 	Conflicting
 )
@@ -36,6 +38,7 @@ const (
 	NoFight       EventKind = "no_fight"
 	Incapacitated EventKind = "incapacitated"
 	Dead          EventKind = "dead"
+	Fell          EventKind = "fell"
 )
 
 // Event is something recognized in the text, in the order the game sent it.
@@ -53,6 +56,13 @@ type Event struct {
 	Effects       bool
 	NoEffects     bool
 	SpellFailure  string
+	Refused       bool      // A lone "Не удалось.", from a spell or a skill. It names neither.
+	Page          *HelpPage // Shaped like help. The topic is still unchecked.
+	Climb         bool      // A fall, or practice in climbing together with a new room.
+	Trail         string    // "trail_found" or "no_trail", the result of выследить.
+	SearchBegan   bool      // Owned by искать even after a blank line.
+	Fall          string    // The line that reports the fall.
+	LashHit       bool      // The block opens with the caster's own электрокнут.
 	Confirmation  Confirmation
 	RecallFailure string
 }
@@ -129,6 +139,14 @@ type blockStart struct {
 	zoneHeader        bool
 	noEffects         bool
 	spellFailure      string
+	refused           bool
+	help              helpScan
+	lashHit           bool
+	practised         bool
+	searchBegan       bool
+	trail             string // Result of выследить.
+	searchEnded       bool   // The delayed result of an earlier искать.
+	fell              string
 	stood             bool
 	helpPage          Confirmation
 	confirmation      Confirmation
@@ -158,5 +176,5 @@ func (b *blockStart) confirm(c Confirmation) {
 }
 
 func (b blockStart) reply() bool {
-	return b.score || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || b.newlines == 0 || !b.text && b.newlines == 1
+	return b.score || b.trail != "" || b.page() != nil || b.searchBegan || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || b.newlines == 0 || !b.text && b.newlines == 1
 }

@@ -116,7 +116,10 @@ type Output struct {
 	LastRoomChange   *state.RoomChange
 	CompanionWarning *state.CompanionWarning
 	Hazards          []state.Hazard
+	Spells           []state.SpellTimer
 	Acknowledged     int64
+	Search           *state.Search
+	RecallRisk       *state.RecallRisk
 	// Everything retained, including what precedes the requested cursor.
 	// History[i] has the cursor Start+i+1.
 	History []string
@@ -132,12 +135,17 @@ type Answer struct {
 	Confirmation              state.Confirmation
 	RecallFailed              bool
 	SpellFailed, NoEffects    bool
+	LashHit                   bool
+	Climb, Fell, SearchBegan  bool
+	Refused                   bool
+	Trail                     string
+	Page                      *state.HelpPage
 }
 
 // Followable reports whether this ticket has a specific reply marker.
 // Generic prompt-terminated text is insufficient for a late read.
 func (t *Ticket) Followable() bool {
-	return t.look || t.effects || t.direction || t.recall || t.help || t.confirmation != state.NoConfirmation
+	return t.look || t.effects || t.track || t.direction || t.climb || t.recall || t.help || t.confirmation != state.NoConfirmation
 }
 
 // Outcome describes only evidence from an answer already assigned by
@@ -150,15 +158,19 @@ func (t *Ticket) Outcome(a Answer) string {
 		return "recall_blocked"
 	case t.recall && a.RoomShown:
 		return "recall_room"
-	case (t.look || t.direction) && a.RoomShown:
+	case (t.direction || t.climb) && a.Fell:
+		return "climb_failed"
+	case (t.look || t.direction || t.climb) && a.RoomShown:
 		return "room_shown"
+	case t.track:
+		return a.Trail
 	case t.effects && a.NoEffects:
 		return "no_effects"
 	case t.effects && a.Effects:
 		return "effects"
 	case a.Confirmation == state.MissingHelp:
 		return "help_missing"
-	case a.Confirmation.IsHelp():
+	case a.Confirmation.IsHelp(), t.help && a.Page != nil:
 		return "help_page"
 	case a.Confirmation == state.ZoneList:
 		return "zone_list"
@@ -168,6 +180,36 @@ func (t *Ticket) Outcome(a Answer) string {
 		return "quest_cancelled"
 	}
 	return ""
+}
+
+// HeldBy names a skill sent just before t. The game answers these skills at
+// once and then holds the next line for two or three seconds.
+func (o Output) HeldBy(t *Ticket) string {
+	i := slices.Index(o.sends, t)
+	if i < 1 || t.sentAt.Sub(o.sends[i-1].sentAt) >= skillDelay {
+		return ""
+	}
+	switch before := o.sends[i-1]; {
+	case before.track:
+		return "выследить"
+	case before.bury:
+		return "закопать"
+	}
+	return ""
+}
+
+// LastMove returns a move sent less than window ago, or nil. Until it is
+// answered, even a fresh description can be of the room being left.
+func (o Output) LastMove(window time.Duration) *Ticket {
+	for _, t := range slices.Backward(o.sends) {
+		if t.direction || t.climb || t.recall {
+			if time.Since(t.sentAt) < window {
+				return t
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // AnswerIndex returns the matching reply index or -1. The game works through its input
@@ -184,14 +226,23 @@ func (o Output) AnswerIndex(t *Ticket, timeout time.Duration, answers []Answer) 
 func (o Output) MatchAnswer(t *Ticket, timeout time.Duration, answers []Answer) (int, string) {
 	reason := "no_reply_block"
 	open := make([]*Ticket, 0, len(o.sends))
+	var late []*Ticket // Earlier help requests past the usual timeout.
 	for _, s := range o.sends {
 		sameAction := t.confirmation != state.NoConfirmation && t.confirmation == s.confirmation ||
-			t.recall && s.spell
+			t.recall && s.spell || t.track && s.track && t.sentAt.Sub(s.sentAt) < helpMemory
 		if s.cursor >= o.Start && (t.sentAt.Sub(s.sentAt) < timeout || sameAction) {
 			open = append(open, s)
+		} else if t.help && s.help && s.cursor >= o.Start && t.sentAt.Sub(s.sentAt) < helpMemory {
+			late = append(late, s)
 		}
 	}
 	for i, answer := range answers {
+		if answer.Page != nil || answer.Confirmation == state.MissingHelp {
+			var claimed bool
+			if late, claimed = claimLate(late, open, answer); claimed {
+				continue
+			}
+		}
 		if len(open) == 0 || answer.Start <= open[0].cursor {
 			continue
 		}
@@ -209,9 +260,68 @@ func (o Output) MatchAnswer(t *Ticket, timeout time.Duration, answers []Answer) 
 				open = open[j:]
 			}
 		}
+		// An attack often gets only a combat prompt, which confirms nothing
+		// and leaves its ticket open. It cannot produce a spell's own reply,
+		// so pass over attacks, and only attacks, to the next spell in line.
+		if answer.Confirmation == state.NoConfirmation && !answer.RoomShown && (answer.LashHit || answer.SpellFailed || answer.Refused) {
+			j := slices.IndexFunc(open, func(s *Ticket) bool { return !s.attack })
+			if j > 0 && answer.Start > open[j].cursor && (answer.LashHit && open[j].lash || (answer.SpellFailed || answer.Refused) && open[j].spell) {
+				open = open[j:]
+			}
+			if answer.LashHit && open[0].attack {
+				continue
+			}
+		}
+		// Only a move can end in a fall or in climbing practice. It may pass
+		// over attacks and read-only commands, never over another move or skill.
+		if answer.Climb {
+			j := slices.IndexFunc(open, func(s *Ticket) bool { return !s.attack && !s.info })
+			if j > 0 && answer.Start > open[j].cursor && (open[j].direction || open[j].climb) {
+				open = open[j:]
+			}
+			if !open[0].direction && !open[0].climb {
+				continue
+			}
+		}
+		// A trail belongs to выследить alone. A late one must not release a
+		// move, and a room cannot answer выследить, so it goes to the move.
+		if answer.Trail != "" {
+			j := slices.IndexFunc(open, func(s *Ticket) bool { return !s.attack && !s.info })
+			if j > 0 && answer.Start > open[j].cursor && open[j].track {
+				open = open[j:]
+			}
+			if !open[0].track {
+				continue
+			}
+		} else if answer.RoomShown && open[0].track {
+			j := slices.IndexFunc(open, func(s *Ticket) bool { return !s.track })
+			if j < 0 || answer.Start <= open[j].cursor || !open[j].direction && !open[j].look {
+				continue
+			}
+			open = open[j:]
+		}
+		if answer.SearchBegan {
+			j := slices.IndexFunc(open, func(s *Ticket) bool { return !s.attack && !s.info })
+			if j > 0 && answer.Start > open[j].cursor && (open[j].search || open[j].dig) {
+				open = open[j:]
+			}
+		}
 		// An exact confirmation can realign the queue after an
 		// unsolicited-looking page. Only the oldest matching send owns it.
-		if answer.Confirmation.IsHelp() {
+		if answer.Page != nil && (!open[0].help || answer.Confirmation == state.NoConfirmation || open[0].confirmation == state.NoConfirmation) {
+			// Shape alone is not enough. The page must name the topic of the
+			// oldest open line, which must itself be a help request.
+			first := open[0]
+			if !first.help || first.confirmation != state.NoConfirmation || first.cursor < o.PrivateThrough {
+				continue
+			}
+			if !answer.Page.Titles(first.topic) && !answer.Page.Mentions(first.topic) {
+				if answer.Start > t.cursor {
+					reason = "other_topic"
+				}
+				continue
+			}
+		} else if answer.Confirmation.IsHelp() {
 			// A different or abbreviated query might produce the same page.
 			// Never skip an outstanding ticket to claim it, even on a miss.
 			first := open[0]
@@ -261,6 +371,31 @@ func (o Output) MatchAnswer(t *Ticket, timeout time.Duration, answers []Answer) 
 	return -1, reason
 }
 
+const helpMemory = time.Minute
+
+// Skill delay seen in play, with some room for lag.
+const skillDelay = 4 * time.Second
+
+// claimLate gives a page to an earlier help request that nothing answered in
+// time. Otherwise a slow page could confirm the next request, since pages
+// mention each other. A page titled after the current request stays with it.
+func claimLate(late, open []*Ticket, a Answer) ([]*Ticket, bool) {
+	n := 0
+	for n < len(late) && late[n].cursor < a.Start {
+		n++
+	}
+	current := len(open) > 0 && a.Start > open[0].cursor
+	if n == 0 || current && (a.Page == nil || a.Page.Titles(open[0].topic)) {
+		return late, false
+	}
+	for i, t := range late[:n] {
+		if a.Page != nil && a.Page.Titles(t.topic) {
+			return late[i+1:], true
+		}
+	}
+	return late[1:], true
+}
+
 func (m *Manager) ReadOutput(ctx context.Context, after int64) Output {
 	return m.ReadWindow(ctx, after, 0, nil)
 }
@@ -284,7 +419,8 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 		Cursor: t.cursor, Truncated: missed && after != 0,
 		LastRoomChange:   m.session.inbox.LastRoomChange(),
 		CompanionWarning: m.session.inbox.LastCompanionWarning(),
-		Hazards:          m.session.inbox.Hazards(), Acknowledged: m.session.inbox.Acknowledged(),
+		Hazards:          m.session.inbox.Hazards(), Spells: m.session.inbox.Spells(), Acknowledged: m.session.inbox.Acknowledged(),
+		Search: m.session.inbox.LastSearch(), RecallRisk: m.session.inbox.RecallRisk(),
 		Unread: m.unreadLocked(), History: slices.Clone(t.chunks), Start: start, sends: slices.Clone(t.sends), Latest: t.latest,
 	}, t.changed
 }

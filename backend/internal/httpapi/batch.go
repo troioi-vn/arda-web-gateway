@@ -25,7 +25,7 @@ type waterStop struct {
 type batchReport struct {
 	ticket              *gateway.Ticket
 	stepStart, stepEnd  time.Time
-	ReplyOutcome        string      `json:"reply_outcome,omitempty" jsonschema:"Evidence for the last sent step. help_page identifies a known page, help_missing means no entry. A recall_room indicates a named room and exits, not a verified destination. A refusal is not travel."`
+	ReplyOutcome        string      `json:"reply_outcome,omitempty" jsonschema:"Evidence for the last sent step. help_page identifies a known page, help_missing means no entry. A recall_room indicates a named room and exits, not a verified destination. A refusal is not travel. climb_failed means a fall, so check the position. trail_found and no_trail answer выследить. The direction is in text."`
 	ReplyUnavailable    string      `json:"reply_unavailable,omitempty" jsonschema:"Why no reply_token for an unresolved timeout. A transcript cursor alone cannot identify an answer."`
 	Timing              *stepTiming `json:"timing,omitempty" jsonschema:"Timeout only. Timings for the last dispatched step, or step zero when none was sent. No delivery guarantee."`
 	ReplyToken          string      `json:"reply_token,omitempty" jsonschema:"For the last dispatched step when unresolved and recognizable. Use arda_read with reply_token before any further command. Never resend."`
@@ -77,7 +77,8 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 		stepStart := time.Now()
 		receipt, err := b.manager.EnqueueStep(b.session, line, gateway.StepGuard{
 			After: b.cursor, InWater: b.hazards.InWater, Swimming: b.hazards.Swimming,
-			EffectExpired: b.hazards.EffectExpired, Blinded: b.hazards.Blinded, Done: ctx.Done(),
+			EffectExpired: b.hazards.EffectExpired, Blinded: b.hazards.Blinded, Disarmed: b.hazards.Disarmed, XPLoss: b.hazards.XPLoss, StorageFull: b.hazards.StorageFull,
+			ForcedMove: b.hazards.ForcedMove, FleeImpossible: b.hazards.FleeImpossible, Done: ctx.Done(),
 		})
 		if errors.Is(err, gateway.ErrRepeatLimit) {
 			return stop(i, "", "repeat_limit")
@@ -131,7 +132,7 @@ func movement(line string) bool {
 	verb, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(line)), " ")
 	switch verb {
 	case "северо-восток", "северо-запад", "юго-восток", "юго-запад", "св", "сз", "юв", "юз",
-		"войти", "влезть", "enter", "climb":
+		"войти", "влезть", "лезть", "enter", "climb":
 		return true
 	}
 	return gateway.IsDirection(verb)
@@ -151,6 +152,9 @@ func (b batch) replyStop(step int, event state.Event) *wake {
 		if !attack || !event.MatchesTarget(target) {
 			return nil
 		}
+	}
+	if event.Kind == state.Fell {
+		event.Kind = state.MoveBlocked // AnswerIndex already matched it to a move.
 	}
 	if event.Kind == state.SeatedRefusal {
 		if !movement(b.lines[step-1]) {

@@ -426,8 +426,8 @@ components:
           description: True when an action or new evidence makes the last room description unreliable. False does not prove nothing changed.
         stale_reason:
           type: string
-          description: Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason.
-          enum: [movement_command, attack_command, arrival, departure, occupant_motion, open_close, death, fight_ended, zone_reset_warning, fled, swimming, target_gone, quest_changed, unsupported_prompt]
+          description: Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. After forced_move the exits and contents are empty, because the character fell into an unseen place.
+          enum: [movement_command, attack_command, arrival, departure, occupant_motion, open_close, death, fight_ended, zone_reset_warning, fled, swimming, forced_move, target_gone, quest_changed, unsupported_prompt]
         changes:
           type: array
           description: Latest arrivals, departures and door changes since seen_at.

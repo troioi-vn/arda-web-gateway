@@ -8,8 +8,9 @@ import (
 )
 
 type stepTiming struct {
-	Unmatched      string `json:"unmatched,omitempty" jsonschema:"After dispatch, no_reply_block means no fresh nonempty candidate, earlier_step means a candidate went to an older line, incompatible_reply means another mismatch. This cannot establish delivery."`
+	Unmatched      string `json:"unmatched,omitempty" jsonschema:"After dispatch, no_reply_block means no fresh nonempty candidate, earlier_step means a candidate went to an older line, other_topic means a help page that does not name the requested topic, incompatible_reply means another mismatch. This cannot establish delivery."`
 	DispatchCursor *int64 `json:"dispatch_cursor,omitempty" jsonschema:"On an unmatched prompt, read after this output cursor for the last step. Never resend it."`
+	HeldBy         string `json:"held_by,omitempty" jsonschema:"The unanswered step left within 4 seconds of this skill, выследить or закопать. The game answers the skill at once but holds the next command for 2 or 3 seconds, so this step is probably just late. Read it with reply_token if present. Never resend."`
 	Step           int    `json:"step" jsonschema:"One-based index in sent, zero if nothing was dispatched."`
 	PriorMS        int64  `json:"prior_ms" jsonschema:"Time spent before starting this step, in milliseconds."`
 	BeforeSendMS   int64  `json:"before_send_ms"`
@@ -61,6 +62,7 @@ func (p *pacedBatches) describeTimeout(report *batchReport, out gateway.Output, 
 		}
 	}
 	if report.ReplyPending {
+		timing.HeldBy = out.HeldBy(report.ticket)
 		if !report.ticket.Followable() {
 			report.ReplyUnavailable = "unsupported_command"
 			return

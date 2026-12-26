@@ -164,7 +164,15 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		t.cursor = m.output.cursor
 		if !m.session.privateInput && !m.session.entering {
 			if m.OnAction != nil && m.session.inbox.HasPrompt {
-				m.OnAction(id, t.direction || t.recall, target)
+				m.OnAction(id, t.direction || t.climb || t.recall, target)
+			}
+			switch {
+			case t.search:
+				m.session.inbox.NoteSearch(t.cursor, "search")
+			case t.dig:
+				m.session.inbox.NoteSearch(t.cursor, "dig")
+			case t.direction || t.climb || t.recall || t.attack:
+				m.session.inbox.InterruptSearch()
 			}
 			t.sentAt = time.Now()
 			m.output.sent(t)
@@ -257,9 +265,9 @@ func (m *Manager) EnqueueAgent(expected string, lines []string) (Receipt, error)
 // at the writer. Once observed during this batch, a matching warning vetoes the step
 // even if another reader acknowledges it before the next queue tick.
 type StepGuard struct {
-	After                                     int64
-	InWater, Swimming, EffectExpired, Blinded bool
-	Done                                      <-chan struct{}
+	After                                                                                                int64
+	InWater, Swimming, EffectExpired, Blinded, Disarmed, XPLoss, StorageFull, ForcedMove, FleeImpossible bool
+	Done                                                                                                 <-chan struct{}
 }
 
 func (g StepGuard) blocked(inbox *state.Inbox) bool {
@@ -268,10 +276,12 @@ func (g StepGuard) blocked(inbox *state.Inbox) bool {
 		return true
 	default:
 	}
-	if g.InWater || g.Swimming || g.EffectExpired || g.Blinded {
+	if g.InWater || g.Swimming || g.EffectExpired || g.Blinded || g.Disarmed || g.XPLoss || g.StorageFull || g.ForcedMove || g.FleeImpossible {
 		for _, h := range inbox.Hazards() {
 			if h.Cursor > g.After && (g.InWater && h.Kind == "in_water" || g.Swimming && h.Kind == "swimming" ||
-				g.EffectExpired && h.Kind == "effect_expired" || g.Blinded && h.Kind == "blinded") {
+				g.EffectExpired && h.Kind == "effect_expired" || g.Blinded && (h.Kind == "blinded" || h.Kind == "maybe_blinded") ||
+				g.Disarmed && h.Kind == "disarmed" || g.XPLoss && h.Kind == "xp_loss" || g.StorageFull && h.Kind == "storage_full" ||
+				g.ForcedMove && h.Kind == "forced_move" || g.FleeImpossible && h.Kind == "flee_impossible") {
 				return true
 			}
 		}
@@ -476,6 +486,7 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 				}
 				m.session.inbox.EndBlock()
 				m.session.inbox.ResetRooms()
+				m.session.inbox.ForgetHidden()
 				m.session.inbox.PromptStatus = state.PromptStatus{}
 				m.session.privateThrough = m.output.cursor
 				if text != "" {

@@ -142,14 +142,74 @@ in a list of effects cannot establish a change.
 | System line | Event | Effect |
 | --- | --- | --- |
 | «Вы ослепли!» or «Ваши глаза ничего не видят!» | `blinded` | |
+| «Черная ольха ослепила вас!» (from 0.3.24) | `blinded` | |
+| «Удар в глаз снаги повреждает вас!», then «Кто-то» (from 0.3.23) | `maybe_blinded` | |
 | «Вы излечились от слепоты.» or «Вы прозрели.» | `sight_restored` | |
 | «Магический доспех, окружавший ваше тело, исчез.» | `effect_expired` | `доспех` |
 | «Ваше тело отяжелело...» | `effect_expired` | `плавать` |
+| «Липа выбила оружие у вас из рук!» (from 0.3.23) | `disarmed` | |
 
-Each event retains its original decoded line in `text`. Check current
+`maybe_blinded` is an inference for blindness the game never announced. The
+previous prompt must name the opponent, the strike must land on this character
+and the next prompt of the same fight must show «Кто-то». A miss, a dodge, a
+kill, a new room or private input in between rules it out. The `blinded`
+option of `until` and `stop_on` covers both kinds, and the reason names the
+one observed.
+
+From 0.3.27, «Вы потеряли 164320 опыта!» is reported as `xp_loss` with
+`amount`. The forms «Вы потеряли 1092 опыта.» and «Не удалось! Вы потеряли
+546 опыта.» count too. `xp_loss` works in `until` and `stop_on` for new lines
+only, and an old unread loss does not block a batch. The cost of a flight stays
+in `fled`. A loss does not confirm a recall.
+
+`recall_risk` in reads and sends is advice to show before a recall, with `phase`
+and `seconds_ago`. The game help says that a recall during combat costs XP.
+
+- `fighting`: a recall now costs XP, even if it fails.
+- `after_flight`: an enemy may have followed. Check before recalling.
+- `unclear`: the prompt is calm, but some enemy isn't known to be dead. Several
+  enemies, blindness and the compact prompt can cause this.
+
+A confirmed victory removes the field, and there is no need to wait after it.
+The last two phases are shown for a minute. That is a display choice, since no
+penalty timer is known. A missing field is no promise of safety. Nothing is
+delayed or blocked.
+
+`until.search_done` waits for the result of the last `искать` or `копать` sent by
+any client on this connection. `search.action` tells them apart, and a second
+`копать` interrupts the first. «Вы начали искать...» is only the start. Pass
+`search.after` from the send as `after`, because a fast result can already be
+behind `cursor`:
+
+```json
+{"after": 560, "wait_ms": 15000, "until": {"search_done": true, "fight_starts": true}}
+```
+
+`search.status` is `sent`, `running`, `found`, `not_found`, `not_started` or
+`uncertain`. A move, an attack, a recall or digging sent during the search makes
+it `uncertain`, since a later «Вы нашли …!» could belong to that action.
+
+From 0.3.25, `spells` in reads and sends gives the elapsed time of `доспех`
+and `плавать`. With `start_observed: true` it runs from the game's own start
+line. Otherwise the spell was first seen in a list of effects and
+`elapsed_seconds` is only a lower bound. Repeated lists update
+`listed_seconds_ago`, never the start. The end line, a complete list without
+the spell, death, private input or a new session drops the timer. A missing
+spell means no observation. The gateway never recasts.
+
+`hours_left` is a separate estimate in game hours, as a range from `min` to
+`max`. It comes from the last table of effects minus the hours seen in prompts
+since, never from `elapsed_seconds`. `low` is true when fewer than 3 hours may
+be left. Without a table since the cast, a visible hour or a fresh one,
+`hours_unknown` gives the reason instead. The hour is read from prompts such as
+`<… 4715мон 10ч>`.
+
+Each other event retains its original decoded line in `text`. Check current
 effects before relying on protection. A new `sight_restored` line can
 wake `until` or stop a batch with that option. It never clears a previous
-warning. The following expiration rules also apply to `blinded`.
+warning. The following expiration rules also apply to `blinded` and `disarmed`. The latter ignores
+other characters' weapons, failed attempts and quotes. The gateway never
+picks the weapon up.
 
 - Use `{"until":{"effect_expired":true},"wait_ms":28000}` to wake on an
   unread expiration or the next one. With a positive `after`, only a line
@@ -162,7 +222,7 @@ warning. The following expiration rules also apply to `blinded`.
   `batch.sent`. Acknowledging never restarts a stopped batch.
 - After overflow, `unread.evicted_effect` retains the latest unread armour
   expiration missing from the list. `unread.evicted_alerts` retains the
-  corresponding entries for `плавать` and each vision event. All count
+  corresponding entries for `плавать`, `disarmed` and each vision event. All count
   towards `dropped` once.
 
 `loot_full` includes «В ваших карманах нет места.» in a shop. Check the
@@ -181,6 +241,13 @@ time limit when available. Refusal and hand-in confirmations stay in the
 terminal text. Rewards and «Вы можете получить очередное задание.» still reach
 the inbox, even during a command. A bare «слабость» counts only in the effects
 list. «К вам вернулась былая сила.» signals recovery.
+
+From 0.3.23, `weakness` and the other harmful effects read from that list
+are reported once per session until they end. An explicit recovery line ends
+them. Otherwise a complete later list without the effect, or «Вы не находитесь
+под действием какой-либо магии.», raises one `effect_cleared` with the name in
+`effect`. Blindness, any other text inside the list, private input and a
+disconnect prevent that conclusion.
 
 1. Review the events in order. An empty inbox is `"unread": {}`.
 2. Call `arda_ack` with the **same response's** `session_id` and `unread.through`.
@@ -315,9 +382,15 @@ When a send observes both a hazard and a change of title, it returns
 
 With `stop_on`, each line waits for the game to answer the previous one. The other
 conditions include `fight_ends`, `too_tired`, `target_gone`, `companion_lost`,
-`blinded`, `sight_restored` and `effect_expired`. Losing consciousness always stops
+`blinded`, `disarmed`, `sight_restored` and `effect_expired`. Losing consciousness always stops
 the batch, so `"stop_on": {}` is useful too. `move_blocked` covers a missing or
-closed exit, exhaustion and a character who isn't standing. It also covers
+closed exit, exhaustion and a character who isn't standing. From 0.3.26,
+«Вы начали карабкаться, но поскользнулись и упали!» counts as well, for a
+direction or `лезть вверх`. The step reports `reply_outcome: "climb_failed"`
+even without `move_blocked`, but then the rest of the batch goes on. A fall
+does not prove that the character stayed in the same room, so the snapshot
+remains stale until new exits. Gained practice alone confirms nothing.
+`move_blocked` also covers
 «Въехать туда верхом? Даже и не пробуйте.»,
 «Въехать верхом в помещение? Даже и не пробуйте.» and «Вы не можете влезть туда.»
 An exhausted mount («Тот, на ком вы едете верхом, сильно утомлен.») triggers
@@ -333,6 +406,14 @@ opponent such as «Корявая осина» and a condition. The creature cou
 attacked first. The report keeps `reply_pending: true` and drops the rest.
 Read from `batch.read_after`, check current HP, opponent and unread events,
 and decide what to do next. Never repeat the attack automatically.
+
+An ordinary `убить осина` answered only by a combat prompt stays open for ten
+seconds. The next direct reply usually goes to it, so a batch sent right after
+can end with `timing.unmatched: "earlier_step"`. From 0.3.24, a reply only a
+spell can produce skips such attacks: «Электрокнут царапает корявую осину.»
+for `колд электрокнут`, or a known failure for any spell. It must directly
+follow a prompt. The attack stays unconfirmed. Any other unanswered command in
+between, someone else's whip, a combat round or falling mana changes nothing.
 
 When leading a pony on foot, add `"companion_lost": true` to `stop_on`.
 The gateway first needs «Пони начал следовать за вами.» or «Пони уже следует
@@ -383,15 +464,31 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   The gateway recognizes the score from `очки`. For `задание отменить`,
   it waits for «Вы отказались от задания!» and a complete prompt. A cooldown
   alone cannot confirm cancellation. A declined or unclear request may time out.
-- From 0.3.21, a paced `спра` or `справка` recognizes the pages for
-  `разбойничье логово`, `починить` and `толкать`. The matching heading and
-  final line must arrive in one block with a complete prompt. An initial
-  blank line is fine. A standalone direct «На это слово нет подсказки.»
-  also answers a help request. For the last sent step, check
-  `batch.reply_outcome` or a token read's `reply_outcome` for `help_page`
-  or `help_missing`. A stop condition can still drop the remaining steps.
-  For other topics, use a single ordinary request and inspect the text.
-  A prompt count alone cannot authorize another step in a paced batch.
+- From 0.3.28, a paced `спра` or `справка` accepts any topic. The page must
+  be one block that starts with a blank line, ends with a blank line and a
+  prompt, and holds nothing else. It must name the requested topic, or it
+  stays unmatched with `timing.unmatched: "other_topic"`. A calm prompt with
+  arbitrary text is not enough. Six topics recognized earlier, such as
+  `толкать` and `лечить`, still need their exact first and last lines. A
+  direct «На это слово нет подсказки.» also answers a help request. Chat,
+  weather or an arrival inside the block leaves the request unanswered. For
+  the last sent step, check `batch.reply_outcome` or a token read's
+  `reply_outcome` for `help_page` or `help_missing`. A stop condition can
+  still drop the remaining steps.
+- `выследить` and `закопать` answer at once, and then the game holds the next
+  command for 2 or 3 seconds. Allow about 5 seconds of `wait_ms` for that
+  command. If it still times out, `timing.held_by` names the skill and
+  `reply_token` can follow a recognizable step. `выследить` itself reports
+  `reply_outcome` `trail_found` or `no_trail`.
+- `forced_move` and `flee_impossible` in `until` and `stop_on` catch a fall into
+  an unseen place and «Вам некуда бежать!». New lines only. After a fall
+  `state.room` keeps the old title, stale with reason `forced_move`, but has no
+  exits or contents until the next description.
+- `storage_full` in `until` and `stop_on` catches Кладовщик carrying an item out
+  of a full room. Each item is a separate event. New lines only.
+- Each spell takes about 3 seconds. Allow about 4 seconds of `wait_ms` per
+  spell, or the last ones end with `wait_expired` and their late replies
+  occupy the next batch with `earlier_step`.
 - A paced `сохранить` requires its own «Успешно сохранен.» and prompt.
   A help page before it can no longer take that confirmation. An older
   pending save gets the first confirmation, even after a timeout.
@@ -500,10 +597,11 @@ includes `stale_reason`. A fresh description clears it.
 
 | Reason | Evidence |
 | --- | --- |
-| `movement_command`, `attack_command` | A direction, recall or recognized attack went to the writer. It may have failed. |
+| `movement_command`, `attack_command` | A direction, recall or recognized attack went to the writer. It may have failed. In MCP reads the room stays stale for up to 10 seconds while a move is unanswered, even if an earlier line describes the old room again. |
 | `arrival`, `departure`, `occupant_motion`, `open_close` | A change line was seen. Check `changes` for its wording. |
 | `death`, `fight_ended`, `fled`, `swimming` | A death line, end of combat, flight or swimming was observed. The victim or destination may be unknown. |
 | `zone_reset_warning` | The zone announced a possible reset. This cannot establish a respawn. |
+| `forced_move` | The character fell into an unseen place. Exits and contents are empty, and no later event replaces this reason until a new description. |
 | `target_gone`, `quest_changed` | A missing-target response or a quest transition made the old observation unsafe. |
 | `unsupported_prompt` | The parser lost a reliable prompt boundary. |
 
