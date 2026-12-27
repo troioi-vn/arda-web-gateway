@@ -2,9 +2,12 @@ package state
 
 import "regexp"
 
-// The first line of an answer to выследить. Only wordings seen in play count.
-// Anything else, such as a trail leading up, still ends the step as plain text.
-var trailFound = regexp.MustCompile(`^следы уходят на (?:север|восток|юг|запад)\.$`)
+// The first line of an answer to выследить. Only wordings seen in play count,
+// with every compass direction in the same sentence. Each must be listed: a line
+// that is not a trail reads as somebody leaving and makes the room stale.
+// Down was seen above a hidden grate and up below an open ladder, so a trail
+// never proves an exit. Anything else still ends the step as plain text.
+var trailFound = regexp.MustCompile(`^следы уходят (?:вверх|вниз|на (?:север|юг|(?:северо-|юго-)?(?:восток|запад)))\.$`)
 
 const noTrail = "вы не нашли ни одного похожего следа."
 

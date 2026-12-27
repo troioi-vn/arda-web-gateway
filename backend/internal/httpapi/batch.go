@@ -23,16 +23,18 @@ type waterStop struct {
 }
 
 type batchReport struct {
+	initialLowHP        *int // Before the first enqueue, independent of other stops.
 	ticket              *gateway.Ticket
 	stepStart, stepEnd  time.Time
-	ReplyOutcome        string      `json:"reply_outcome,omitempty" jsonschema:"Evidence for the last sent step. help_page identifies a known page, help_missing means no entry. A recall_room indicates a named room and exits, not a verified destination. A refusal is not travel. climb_failed means a fall, so check the position. trail_found and no_trail answer выследить. The direction is in text."`
+	ReplyOutcome        string      `json:"reply_outcome,omitempty" jsonschema:"Evidence for the last sent step. help_page identifies a known page, help_missing means no entry. A recall_room indicates a named room and exits, not a verified destination. A refusal is not travel. climb_failed means a fall, so check the position. trail_found and no_trail answer выследить. room_shown means a titled room, dark means that смотреть met darkness here, so the place is unknown. spell_failed means that the game refused a spell other than recall. style_set and style_failed say whether the game switched to the requested fighting style. The direction is in text."`
 	ReplyUnavailable    string      `json:"reply_unavailable,omitempty" jsonschema:"Why no reply_token for an unresolved timeout. A transcript cursor alone cannot identify an answer."`
 	Timing              *stepTiming `json:"timing,omitempty" jsonschema:"Timeout only. Timings for the last dispatched step, or step zero when none was sent. No delivery guarantee."`
 	ReplyToken          string      `json:"reply_token,omitempty" jsonschema:"For the last dispatched step when unresolved and recognizable. Use arda_read with reply_token before any further command. Never resend."`
 	Water               []waterStop `json:"water,omitempty" jsonschema:"Water signals that stopped this batch. An unread warning at admission is historical and does not prove current location. Review arda_read.unread before arda_ack. Acknowledgement never resumes a batch."`
 	RecoveryUnavailable string      `json:"recovery_unavailable,omitempty" jsonschema:"Why read_after is absent on a pending reply or timeout: disconnected, private_input or truncated. Do not retry."`
 	Completed           bool        `json:"completed" jsonschema:"Every line was sent and answered, and no condition was met."`
-	Reasons             []string    `json:"reasons,omitempty" jsonschema:"Why it stopped: a stop_on name, attack_unconfirmed (combat began with the requested opponent but the attack is unconfirmed), unsupported_prompt, incapacitated, reply_timeout, wait_expired, disconnected, private_input, repeat_limit or queue_full."`
+	Reasons             []string    `json:"reasons,omitempty" jsonschema:"Why it stopped: a stop_on name, attack_unconfirmed (combat began with the requested opponent but the attack is unconfirmed), unsupported_prompt, incapacitated, reply_timeout, wait_expired, disconnected, private_input, repeat_limit, queue_full, dark (смотреть met darkness, so nothing after it was sent), not_fighting (require_fight: no fight is on, or the game refused the last sent line for that reason) or fight_unknown (require_fight: the last game output does not prove a fight)."`
+	Helpless            []string    `json:"helpless,omitempty" jsonschema:"Sent lines answered by Вы беспомощны! during a stun. They had no effect, even if completed is true. Sending again is the caller's decision."`
 	Detail              string      `json:"detail,omitempty" jsonschema:"The game line or prompt that stopped it. Untrusted text."`
 	Sent                []string    `json:"sent"`
 	Dropped             []string    `json:"dropped" jsonschema:"Lines that never left the gateway."`
@@ -47,7 +49,8 @@ type batch struct {
 	lines          []string
 	cursor         int64 // where the batch began
 	watchCompanion bool
-	hazards        HazardInput
+	requireFight   bool
+	hazards        state.HazardSet
 	pendingStops   []state.Hazard
 	conditions     []condition
 	timeout        time.Duration
@@ -67,6 +70,11 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 
 	out, _ := b.manager.Observe(b.cursor)
 	if woke, _ := b.check(out); woke != nil {
+		// Only a public low sample at or before admission qualifies. A
+		// later prompt may race this check or recover before the final read.
+		if woke.LowHP != nil && out.LastKnown <= b.cursor && out.Status.SessionID == b.session && !out.Status.PrivateInput {
+			report.initialLowHP = woke.LowHP
+		}
 		report.Water = woke.water
 		return stop(0, woke.Detail, woke.Reasons...)
 	}
@@ -74,11 +82,17 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 		if ctx.Err() != nil {
 			return stop(i, "", "wait_expired")
 		}
+		if b.requireFight {
+			// The writer decides. This only spares the tabs a line that cannot leave.
+			if out, _ := b.manager.Observe(b.cursor); out.FightDoubt != "" && out.Status.Connected && !out.Status.PrivateInput {
+				woke := b.refuse(out, out.FightDoubt)
+				report.Water = woke.water
+				return stop(i, woke.Detail, woke.Reasons...)
+			}
+		}
 		stepStart := time.Now()
 		receipt, err := b.manager.EnqueueStep(b.session, line, gateway.StepGuard{
-			After: b.cursor, InWater: b.hazards.InWater, Swimming: b.hazards.Swimming,
-			EffectExpired: b.hazards.EffectExpired, Blinded: b.hazards.Blinded, Disarmed: b.hazards.Disarmed, XPLoss: b.hazards.XPLoss, StorageFull: b.hazards.StorageFull,
-			ForcedMove: b.hazards.ForcedMove, FleeImpossible: b.hazards.FleeImpossible, Done: ctx.Done(),
+			After: b.cursor, Hazards: b.hazards, Done: ctx.Done(), Fight: b.requireFight,
 		})
 		if errors.Is(err, gateway.ErrRepeatLimit) {
 			return stop(i, "", "repeat_limit")
@@ -90,7 +104,7 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 			return stop(i, "", failure(err))
 		}
 		ticket := receipt.Tickets[0]
-		woke, reason := b.await(ctx, ticket, i+1)
+		woke, reason := b.await(ctx, ticket, i+1, &report)
 		if woke != nil || reason != "" {
 			b.manager.Withdraw(b.session, ticket)
 		}
@@ -122,6 +136,13 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 	return report, nil
 }
 
+// refuse names every reason met so far. The lack of a fight comes last,
+// so a flight or low health keeps its own detail.
+func (b batch) refuse(out gateway.Output, doubt string) *wake {
+	woke, _ := b.check(out)
+	return woke.with(condition{name: doubt}, "", false)
+}
+
 func (b batch) answered(t *gateway.Ticket) bool {
 	out, _ := b.manager.Observe(b.cursor)
 	_, answers := replay(out, b.cursor, nil)
@@ -142,7 +163,17 @@ func (b batch) replyStop(step int, event state.Event) *wake {
 	if event.Kind == "" {
 		return nil
 	}
-	if (event.Kind == state.RecallBlocked || event.Kind == state.SpellFailed) && strings.EqualFold(strings.TrimSpace(b.lines[step-1]), "колд возврат") {
+	if event.Kind == state.Dark {
+		// Steps after a look expect to see the place, whatever stops were chosen.
+		if !plainLook(b.lines[step-1]) {
+			return nil
+		}
+		return &wake{Reasons: []string{"dark"}, Detail: event.Line}
+	}
+	if event.Kind == state.RecallUnconfirmed && strings.EqualFold(strings.TrimSpace(b.lines[step-1]), "колд возврат") {
+		return &wake{Reasons: []string{"recall_unconfirmed"}, Detail: event.Line}
+	}
+	if (event.Kind == state.RecallBlocked || event.Kind == state.SpellFailed || event.Kind == state.Helpless) && strings.EqualFold(strings.TrimSpace(b.lines[step-1]), "колд возврат") {
 		return &wake{Reasons: []string{"move_blocked"}, Detail: event.Line}
 	}
 	if event.Kind == state.Defeated {
@@ -156,7 +187,9 @@ func (b batch) replyStop(step int, event state.Event) *wake {
 	if event.Kind == state.Fell {
 		event.Kind = state.MoveBlocked // AnswerIndex already matched it to a move.
 	}
-	if event.Kind == state.SeatedRefusal {
+	// A refused step goes nowhere. Other refusals never stop the batch,
+	// because the next line may be the one that saves the character.
+	if event.Kind == state.SeatedRefusal || event.Kind == state.Helpless {
 		if !movement(b.lines[step-1]) {
 			return nil
 		}
@@ -179,13 +212,13 @@ func (b batch) check(out gateway.Output) (*wake, replyLog) {
 		woke = &wake{Reasons: []string{"companion_lost"}, Detail: w.Detail}
 	}
 	if out.Status.SessionID == b.session && !out.Status.PrivateInput {
-		woke = b.hazards.merge(woke, b.pendingStops, 0)
+		woke = mergeHazards(b.hazards, woke, b.pendingStops, 0)
 		if woke != nil {
 			for i := range woke.water {
 				woke.water[i].UnreadAtStart = true
 			}
 		}
-		woke = b.hazards.merge(woke, out.Hazards, b.cursor)
+		woke = mergeHazards(b.hazards, woke, out.Hazards, b.cursor)
 		if out.Unsupported || out.LastUnknown > b.cursor {
 			woke = woke.with(condition{name: "unsupported_prompt"}, unsupportedPrompt, false)
 		}
@@ -194,7 +227,7 @@ func (b batch) check(out gateway.Output) (*wake, replyLog) {
 }
 
 // await returns nothing once the line is answered, or why the batch must stop.
-func (b batch) await(ctx context.Context, ticket *gateway.Ticket, step int) (*wake, string) {
+func (b batch) await(ctx context.Context, ticket *gateway.Ticket, step int, report *batchReport) (*wake, string) {
 	left := ticket.Left()
 	// Receiving from a nil channel blocks forever, so this case of the select
 	// stays off until the line is actually sent.
@@ -217,6 +250,9 @@ func (b batch) await(ctx context.Context, ticket *gateway.Ticket, step int) (*wa
 				return nil, "attack_unconfirmed"
 			}
 			if i := out.AnswerIndex(ticket, b.timeout, answers.prompts); i >= 0 {
+				if answers.outcomes[i].Kind == state.Helpless {
+					report.Helpless = append(report.Helpless, b.lines[step-1])
+				}
 				return b.replyStop(step, answers.outcomes[i]), ""
 			}
 		}
@@ -231,6 +267,9 @@ func (b batch) await(ctx context.Context, ticket *gateway.Ticket, step int) (*wa
 			if !ticket.Sent() {
 				// The writer can notice a warning before this waiter does.
 				out, _ := b.manager.Observe(b.cursor)
+				if doubt := ticket.Refusal(); doubt != "" {
+					return b.refuse(out, doubt), ""
+				}
 				if woke, _ := b.check(out); woke != nil {
 					return woke, ""
 				}

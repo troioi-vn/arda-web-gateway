@@ -20,6 +20,7 @@ func (r *Router) handleStateSnapshot(w http.ResponseWriter, req *http.Request) {
 
 	if !status.Connected || status.PrivateInput {
 		snapshot.Room.ClearQuestTargets()
+		snapshot.ForgetCondition()
 	}
 	writeSuccess(r.logger, w, http.StatusOK, requestID, snapshot)
 }

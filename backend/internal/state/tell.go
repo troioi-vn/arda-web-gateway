@@ -33,7 +33,7 @@ func (q *Inbox) tell(line, lower string) bool {
 		}
 		return false
 	}
-	now := time.Now()
+	now := q.now()
 	if n := len(q.events); n > 0 && q.speech.prefix == match[0] && now.Sub(q.speech.started) <= tellWindow {
 		last := &q.events[n-1]
 		if last.Kind == "tell" && last.occurrences() < maxTellLines &&

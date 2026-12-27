@@ -57,6 +57,13 @@ const noMagic = "Вы не находитесь под действием как
 
 func TestBatchLateRecall(t *testing.T) {
 	for _, tc := range []struct{ name, reply, outcome string }{
+		{"already", alreadyLine, "recall_already"},
+		{"blind", blindLine, "recall_unconfirmed"},
+		{"ambient blind", "\n" + blindLine, ""},
+		{"quoted blind", "Гость говорит 'Ваши глаза ничего не видЯт!'\n", ""},
+		{"quoted already", "Гость говорит 'Вы уже на месте.'\n", ""},
+		{"mixed already", alreadyLine + room("Сад."), ""},
+		{"mixed blind", blindLine + alreadyLine, ""},
 		{"fresh room", room("Дом."), "recall_room"},
 		{"blocked", "\n" + recallDenied + "\n", "recall_blocked"},
 		{"stone", stoneFailure + "\n", "recall_fizzled"},
@@ -295,6 +302,9 @@ func TestBareAttackStopsWithoutConfirmation(t *testing.T) {
 		name, before, command, reply, want string
 		stop                               args
 	}{
+		{"short target", restPrompt, "убить ель", prompt(90, 70, "Ель:ранена"), "attack_unconfirmed", args{}},
+		{"eye attacker", restPrompt, "убить снага", prompt(90, 70, "Снага:ранен"), "attack_unconfirmed", args{}},
+		{"slime", restPrompt, "убить слизень", prompt(90, 70, "Слизень:ранен"), "attack_unconfirmed", args{}},
 		{"first prompt alone", restPrompt, "убить осина", fight, "attack_unconfirmed", args{"fled": true}},
 		{"same packet", restPrompt, "убить осина", fight + "\nВетка осины больно бьет вас по руке.\nУдаром лезвиЯ вы разрезаете корЯвую осину!\n\n" + tick, "attack_unconfirmed", args{"fled": true}},
 		{"later text looks direct", restPrompt, "убить осина", fight + "Удар.\n" + tick, "attack_unconfirmed", args{}},
@@ -325,6 +335,14 @@ func TestBareAttackStopsWithoutConfirmation(t *testing.T) {
 	}
 }
 
+func chunksOf(parts ...string) []gateway.Chunk {
+	var chunks []gateway.Chunk
+	for _, s := range parts {
+		chunks = append(chunks, gateway.Chunk{Text: s})
+	}
+	return chunks
+}
+
 func TestBareAttackNeedsPublicBaselineAndFreshPrompt(t *testing.T) {
 	fight := prompt(250, 66, "Корявая осина:раненa")
 	for _, tc := range []struct {
@@ -341,7 +359,7 @@ func TestBareAttackNeedsPublicBaselineAndFreshPrompt(t *testing.T) {
 		{"prior step", []string{restPrompt, "Ответ.\n" + restPrompt, fight}, 2, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, log := replay(gateway.Output{History: tc.history, PrivateThrough: tc.private}, 0, nil)
+			_, log := replay(gateway.Output{History: chunksOf(tc.history...), PrivateThrough: tc.private}, 0, nil)
 			if got := log.bareAttack("убить осина", tc.dispatch); got != tc.want {
 				t.Fatalf("got %v, log %+v", got, log)
 			}

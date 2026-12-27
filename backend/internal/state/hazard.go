@@ -9,11 +9,10 @@ import (
 const compass = `(?:север|юг|запад|восток|(?:северо|юго)-(?:восток|запад))`
 
 var (
-	expiredSpells = map[string]string{
-		"магический доспех, окружавший ваше тело, исчез.": "доспех",
-		"магический доспех, окружающий ваше тело, исчез.": "доспех", // Older logs.
-		"ваше тело отяжелело...":                          "плавать",
-	}
+	lootFullLine = systemLine(
+		`в ваших карманах нет места`,
+		`вы не можете удержать .{1,200} в руках, положите что-нибудь в сумку`,
+	)
 	swimmingLine = systemLine(`вы поплыли на ` + compass)
 	// Someone blinds this character, optionally with a spell. The attempt
 	// "ослепить вас" and any qualified verb, as in "чуть не", stay out.
@@ -21,9 +20,26 @@ var (
 	// The archive has the masculine, feminine and neuter forms. "Выбил оружие
 	// из рук у Гостя" is about someone else.
 	disarmedLine = systemLine(`[^'"«»:,.!?]{1,80} выбил[ао]? оружие у вас из рук`)
-	storageLine  = regexp.MustCompile(`^кладовщик вынес [^'"«»:]{1,160} из комнаты, бормоча о том, что не может хранить так много вещей\.$`)
-	fledLine     = systemLine(`вы (?:убегаете|убежали) из битвы(?:, потеряв [0-9]+ (?:очко|очка|очков) опыта)?`)
+	// A summons names the summoner, then the hands. Either line may stand alone.
+	summonLine  = regexp.MustCompile(`^(?:[^'"«»:,.!?]{1,80} призвал[аио]? вас к себе!|волшебные невидимые руки схватили вас и потащили\.\.\.)$`)
+	storageLine = regexp.MustCompile(`^кладовщик вынес [^'"«»:]{1,160} из комнаты, бормоча о том, что не может хранить так много вещей\.$`)
+	fledLine    = systemLine(`вы (?:убегаете|убежали) из битвы(?:, потеряв [0-9]+ (?:очко|очка|очков) опыта)?`)
 )
+
+// A guard at a clan entrance shows his room, then puts us back outside.
+const pushedOut = "страж вытолкал вас за дверь."
+
+// carriedAway lists what moves the character in the wind tunnel, one line per
+// move. Several rooms can follow, all before a single prompt, and it needs no
+// step of ours. Only whole lines seen in play count. The words about the wind
+// that stops a fall, or about a vision of falling, move nobody.
+var carriedAway = []string{
+	"поток воздуха недостаточно силен, чтобы удержать вас - вы падаете в колодец!",
+	"вы проваливаетесь в глубину колодца!",
+	"ветер швырнул вас в темноту!",
+	"ветер швырнул вас вверх!",
+	"ветер несет вас вверх по колодцу!",
+}
 
 func hazardKind(lower string) string {
 	switch lower {
@@ -31,11 +47,12 @@ func hazardKind(lower string) string {
 		return "blinded"
 	case "вы излечились от слепоты.", "вы прозрели.":
 		return "sight_restored"
-	case "вы теряете силы в борьбе с волнами!", "вы плюхнулись в воду и поплыли рядом со своим верховым животным.":
+	case "вы теряете силы в борьбе с волнами!", "вы теряете силы и идете ко дну!", "вы теряете силы и идёте ко дну!",
+		fellInWater:
 		return "in_water"
 	}
-	if expiredSpells[lower] != "" {
-		return "effect_expired"
+	if lootFullLine.MatchString(lower) {
+		return "loot_full"
 	}
 	if swimmingLine.MatchString(lower) {
 		// The line alone cannot establish whether a current moved us.
@@ -44,14 +61,20 @@ func hazardKind(lower string) string {
 	if blindedLine.MatchString(lower) && !strings.Contains(lower, " не ослепил") && !strings.Contains(lower, " почти ослепил") {
 		return "blinded"
 	}
-	if disarmedLine.MatchString(lower) {
+	if disarmedLine.MatchString(lower) && !strings.Contains(lower, " не выбил") && !strings.Contains(lower, " почти выбил") {
 		return "disarmed"
 	}
 	switch lower {
-	case "...ваши ноги подкосились от ужаса, и вы почувствовали, что проваливаетесь под землю.":
+	case "...ваши ноги подкосились от ужаса, и вы почувствовали, что проваливаетесь под землю.", pushedOut:
 		return "forced_move"
 	case "вам некуда бежать!":
 		return "flee_impossible"
+	}
+	if summonLine.MatchString(lower) || slices.Contains(carriedAway, lower) {
+		return "forced_move"
+	}
+	if projectileLine.MatchString(lower) {
+		return "ranged_attack"
 	}
 	if storageLine.MatchString(lower) {
 		return "storage_full"
@@ -76,24 +99,41 @@ type Hazard struct {
 	Amount int64  `json:"amount,omitempty"`
 }
 
-func (h Hazard) IsWater() bool { return h.Kind == "in_water" || h.Kind == "swimming" }
-
 func (q *Inbox) Hazards() []Hazard { return slices.Clone(q.hazards) }
 
-func (q *Inbox) recordHazard(kind, line string) {
+func (q *Inbox) recordHazard(kind, line, effect string) {
+	switch kind {
+	case "fled", "forced_move", "swimming", "in_water":
+		q.Zone, q.expectZone = nil, false
+	}
 	switch kind {
 	case "blinded", "maybe_blinded":
-		q.blind = true
+		q.vision = kind
+		q.explicitVision = kind == "blinded"
 	case "sight_restored":
-		q.blind = false
+		// An eye strike before this cure cannot cause a later inference.
+		// A subsequent strike in the same block can.
+		q.vision, q.eyeStrike, q.explicitVision = "clear", "", true
 	case "fled":
 		q.setCombat(phaseFlight)
+		q.health.climbLossID = 0
+	case "ranged_attack":
+		q.health.climbLossID = 0
 	case "forced_move":
+		// Every push is one line and one move, even with no room shown between.
+		lower := strings.ToLower(line)
+		pushed := lower == pushedOut || slices.Contains(carriedAway, lower)
+		if q.relocated && !pushed {
+			return // The second line of the same summons.
+		}
+		q.relocated = !pushed
 		q.InterruptSearch()
 	}
-	alert := q.add(kind, line, "", "")
+	alert := q.addWithEffect(kind, line, "", "", effect)
+	if kind == "disarmed" {
+		q.weapons.disarm(alert.ReceivedAt, q.lastTitle)
+	}
 	if kind == "effect_expired" {
-		alert.Effect = expiredSpells[strings.ToLower(line)]
 		delete(q.spells, alert.Effect)
 	}
 	alert.Amount = xpLoss(strings.ToLower(line))
@@ -113,7 +153,7 @@ func (q *Inbox) PendingStops(preflight *int64) []Hazard {
 	}
 	var pending []Hazard
 	for _, h := range q.hazards {
-		if h.ID > through && (h.IsWater() || h.Kind == "effect_expired" || h.Kind == "blinded" || h.Kind == "maybe_blinded" || h.Kind == "disarmed") {
+		if h.ID > through && hazardPolicies[h.Kind].stopUnread {
 			pending = append(pending, h)
 		}
 	}

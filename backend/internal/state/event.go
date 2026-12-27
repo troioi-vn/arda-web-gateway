@@ -12,6 +12,7 @@ type Confirmation uint8
 const (
 	NoConfirmation Confirmation = iota
 	QuestCancelled
+	QuestRefused
 	Saved
 	ZoneList
 	PushHelp
@@ -26,19 +27,25 @@ const (
 type EventKind string
 
 const (
-	Prompted      EventKind = "prompt"
-	RecallBlocked EventKind = "recall_blocked"
-	SpellFailed   EventKind = "spell_failed"
-	MoveBlocked   EventKind = "move_blocked"
-	TooTired      EventKind = "too_tired"
-	NotStanding   EventKind = "not_standing"
-	SeatedRefusal EventKind = "seated_refusal"
-	Defeated      EventKind = "defeated"
-	TargetGone    EventKind = "target_gone"
-	NoFight       EventKind = "no_fight"
-	Incapacitated EventKind = "incapacitated"
-	Dead          EventKind = "dead"
-	Fell          EventKind = "fell"
+	Prompted          EventKind = "prompt"
+	RecallBlocked     EventKind = "recall_blocked"
+	RecallUnconfirmed EventKind = "recall_unconfirmed"
+	SpellFailed       EventKind = "spell_failed"
+	MoveBlocked       EventKind = "move_blocked"
+	TooTired          EventKind = "too_tired"
+	NotStanding       EventKind = "not_standing"
+	SeatedRefusal     EventKind = "seated_refusal"
+	Defeated          EventKind = "defeated"
+	TargetGone        EventKind = "target_gone"
+	NoFight           EventKind = "no_fight"
+	Untargeted        EventKind = "untargeted"
+	Incapacitated     EventKind = "incapacitated"
+	Dead              EventKind = "dead"
+	Fell              EventKind = "fell"
+	Stunned           EventKind = "stunned"  // For a while, with health left.
+	Helpless          EventKind = "helpless" // A command refused during the stun.
+	Awake             EventKind = "awake"
+	Dark              EventKind = "dark" // The answer to a plain look.
 )
 
 // Event is something recognized in the text, in the order the game sent it.
@@ -50,21 +57,33 @@ type Event struct {
 	Fight         *Fight
 	Verdict       string // Standalone kill line in this prompt block.
 	Reply         bool   // Candidate answer, subject to matching against sent lines.
+	CatalogOnly   bool   // Only catalog messages, no independent evidence of travel.
 	Empty         bool   // No text before the prompt. Could be a tick or a blank Enter.
 	Stood         bool
 	RoomShown     bool
 	Effects       bool
 	NoEffects     bool
 	SpellFailure  string
+	Senseless     bool
+	Untargeted    string    // The line refusing a skill without a target, outside a fight.
 	Refused       bool      // A lone "Не удалось.", from a spell or a skill. It names neither.
 	Page          *HelpPage // Shaped like help. The topic is still unchecked.
 	Climb         bool      // A fall, or practice in climbing together with a new room.
 	Trail         string    // "trail_found" or "no_trail", the result of выследить.
+	Ate           bool      // The block opens with our own finished meal.
 	SearchBegan   bool      // Owned by искать even after a blank line.
 	Fall          string    // The line that reports the fall.
+	Dark          bool      // The block opens with the line about darkness and shows no titled room.
+	Helpless      bool      // The block opens with "Вы беспомощны!", so the command did nothing.
+	Kick          bool      // The block opens with our own kick.
+	Style         Style     // The block opens with a direct answer naming this fighting style.
+	StyleFailed   bool      // That answer refuses it.
+	Glued         bool      // An ambient line came first, then a room or a corpse list.
+	Corpse        bool      // That list.
 	LashHit       bool      // The block opens with the caster's own электрокнут.
 	Confirmation  Confirmation
 	RecallFailure string
+	BlindOnly     bool // Direct, standalone visibility report. No evidence of travel.
 }
 
 // Each prefix starts a line of its own. Chat puts the speaker first, so a
@@ -94,9 +113,12 @@ func lineKind(lower string) EventKind {
 		"въехать верхом в помещение? даже и не пробуйте.",
 		"вы не можете влезть туда.":
 		return MoveBlocked
-	case "вы не можете сделать этого в сидячем положении.":
+	case seatedAnswer:
 		// Only the command that received this answer can identify a failed move.
 		return SeatedRefusal
+	}
+	if kind := stunKind(lower); kind != "" {
+		return kind
 	}
 	for _, known := range lineKinds {
 		if strings.HasPrefix(lower, known.prefix) {
@@ -136,17 +158,33 @@ type blockStart struct {
 	text              bool
 	score             bool
 	seenLine, effects bool
-	zoneHeader        bool
+	catalogOnly       bool
+	zoneHeader        string
+	blindOnly         bool
+	helpless          bool
+	dark              bool
+	weakened          bool // An incoming spell can occur immediately after a prompt.
+	thornsOnly        bool // The block contains only the message about tangled branches.
 	noEffects         bool
 	spellFailure      string
 	refused           bool
 	help              helpScan
+	scan              scanBlock
 	lashHit           bool
+	kick              bool
+	style             styleReply
+	ambient, opened   bool   // Messages before the first line of substance.
+	first             string // That line, if such messages came before it.
+	glued, corpse     bool
 	practised         bool
+	tookFood, ate     bool
 	searchBegan       bool
+	senseless         bool   // A direct refusal that many commands share.
+	untargeted        string // The line refusing a skill without a target.
 	trail             string // Result of выследить.
 	searchEnded       bool   // The delayed result of an earlier искать.
 	fell              string
+	mixedFall         bool // Repeated fall or unrelated text in this block.
 	stood             bool
 	helpPage          Confirmation
 	confirmation      Confirmation
@@ -175,6 +213,13 @@ func (b *blockStart) confirm(c Confirmation) {
 	b.confirmation = c
 }
 
-func (b blockStart) reply() bool {
-	return b.score || b.trail != "" || b.page() != nil || b.searchBegan || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || b.newlines == 0 || !b.text && b.newlines == 1
+func (b blockStart) reply(roomShown bool) bool {
+	// A prompt after this line alone proves neither success nor refusal.
+	if b.thornsOnly {
+		return false
+	}
+	// With a weakness message in the block, proximity to the previous
+	// prompt alone cannot establish ownership of an answer.
+	direct := b.newlines == 0 && (!b.weakened || roomShown || b.stood || b.kick || b.lashHit || b.spellFailure != "" || b.refused)
+	return b.score || b.glued || b.trail != "" || b.page() != nil || b.searchBegan || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || direct || !b.text && b.newlines == 1
 }

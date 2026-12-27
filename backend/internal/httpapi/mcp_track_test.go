@@ -1,16 +1,18 @@
 package httpapi
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
 
 const (
-	trackCalm = "<253/290зд 337/395ма 181/263дв 3240594оп 4715мон 10ч> "
-	trackWolf = "<253/290зд 337/395ма 181/263дв 3240594оп Волк:абсолютно здоров> "
-	trailEast = "Следы уходЯт на восток.\n"
-	oldField  = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nСераЯ ворона раздраженно каркает.\n"
-	newField  = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nЗеленый початок лежит здесь.\n"
+	trackCalm  = "<253/290зд 337/395ма 181/263дв 3240594оп 4715мон 10ч> "
+	trackWolf  = "<253/290зд 337/395ма 181/263дв 3240594оп Волк:абсолютно здоров> "
+	trailEast  = "Следы уходЯт на восток.\n"
+	oldField   = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nСераЯ ворона раздраженно каркает.\n"
+	blindAlley = "ГрЯзный тупик.\nСыро.\nВыходы: запад.\nСтараЯ бочка лежит здесь.\n"
+	newField   = "Дальний край полЯ.\nСтарые борозды.\nВыходы: север восток юг запад.\nЗеленый початок лежит здесь.\n"
 )
 
 func track(a *agent, wait int, commands ...string) readResult {
@@ -22,6 +24,19 @@ func TestTrackReply(t *testing.T) {
 		reply, outcome, reason string
 	}{
 		"trail":            {trailEast + trackCalm, "trail_found", ""},
+		"diagonal":         {"Следы уходЯт на юго-восток.\n" + trackCalm, "trail_found", ""},
+		"diagonal, late":   {"\nСледы уходЯт на северо-запад.\n" + trackCalm, "trail_found", ""},
+		"down":             {"Следы уходЯт вниз.\n" + trackCalm, "trail_found", ""},
+		"down, late":       {"\nСледы уходЯт вниз.\n" + trackCalm, "trail_found", ""},
+		"down and attack":  {"Следы уходЯт вниз.\n" + trackWolf, "trail_found", "fight_starts"},
+		"up":               {"Следы уходЯт вверх.\n" + trackCalm, "trail_found", ""},
+		"up, late":         {"\nСледы уходЯт вверх.\n" + trackCalm, "trail_found", ""},
+		"someone climbs":   {"\nГость уходит вверх.\n" + trackCalm, "", "wait_expired"},
+		"quoted up":        {"\nГость говорит 'Следы уходЯт вверх.'\n" + trackCalm, "", "wait_expired"},
+		"old tracks go up": {"\nСтарые следы уходЯт вверх.\n" + trackCalm, "", "wait_expired"},
+		"someone descends": {"\nГость уходит вниз.\n" + trackCalm, "", "wait_expired"},
+		"quoted down":      {"\nГость говорит 'Следы уходЯт вниз.'\n" + trackCalm, "", "wait_expired"},
+		"wolves leave":     {"\nВолки уходЯт на юго-восток.\n" + trackCalm, "", "wait_expired"},
 		"after a newline":  {"\n" + trailEast + trackCalm, "trail_found", ""},
 		"nothing":          {"Вы не нашли ни одного похожего следа.\n" + trackCalm, "no_trail", ""},
 		"unknown wording":  {"Следы обрываютсЯ.\n" + trackCalm, "", ""},
@@ -134,4 +149,37 @@ func TestRoomPassesUnansweredTrack(t *testing.T) {
 		t.Fatalf("%+v %+v", r.Batch, r.State.Room)
 	}
 	a.sent()
+}
+
+// A trail down or up answers выследить and nothing else. It opens no exit, moves
+// nobody, and a move sent before it still waits for a room.
+func TestVerticalTrailProvesNoWay(t *testing.T) {
+	for to, command := range map[string]string{"вниз": "выследить волк", "вверх": "выследить 2.дочь"} {
+		t.Run(to, func(t *testing.T) { testVerticalTrail(t, to, command) })
+	}
+}
+
+func testVerticalTrail(t *testing.T, to, command string) {
+	t.Helper()
+	trail := "Следы уходЯт " + to + ".\n"
+	a := newAgent(t)
+	a.settle(blindAlley + trackCalm)
+	before := a.call("read", args{}).State.Room
+	a.upstream.SetResponse(command, trail+trackCalm)
+	if b := track(a, 800, command).Batch; !b.Completed || b.ReplyOutcome != "trail_found" {
+		t.Fatalf("%+v", b)
+	}
+	if room := a.call("read", args{}).State.Room; !reflect.DeepEqual(room, before) || room.Stale || len(room.Exits) != 1 {
+		t.Fatalf("%+v, want %+v", room, before)
+	}
+	a.upstream.SetResponse(to, "")
+	b := track(a, 200, to, "скан").Batch
+	a.settle(trail + trackCalm)
+	r := a.call("read", args{"reply_token": b.ReplyToken, "wait_ms": 100})
+	if room := a.call("read", args{}).State.Room; r.ReplyStatus != "pending" || len(b.Dropped) != 1 || room.StaleReason != "movement_command" {
+		t.Fatalf("%+v %+v", r, room)
+	}
+	if got := a.sent(); !slices.Equal(got, []string{command, to}) {
+		t.Fatal(got)
+	}
 }

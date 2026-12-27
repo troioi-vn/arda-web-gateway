@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
 )
 
 type store interface {
@@ -39,14 +41,16 @@ func NewService(sqlitePath string, logger *slog.Logger) *Service {
 // NoteAction runs at the write boundary, in the same order as Ingest.
 // A move may have succeeded even if its reply never arrives. Only fresh
 // exits can reestablish the room. A partial reply predates this attack.
-func (s *Service) NoteAction(sessionID string, moving bool, target string) {
+func (s *Service) NoteAction(sessionID string, moving bool, target string) ActionBoundary {
 	s.ingestMu.Lock()
 	defer s.ingestMu.Unlock()
 	if sessionID != s.sessionID || s.parser == nil {
-		return
+		return ActionBoundary{}
 	}
 	p := s.parser
+	boundary := ActionBoundary{Clean: !p.InBlock() && !p.skipAlert}
 	if p.room != nil {
+		boundary.Placed = p.room.moves == 0 && !p.room.Partial && p.room.Title != ""
 		if moving {
 			p.room.invalidate("movement_command")
 		} else if target != "" {
@@ -55,12 +59,17 @@ func (s *Service) NoteAction(sessionID string, moving bool, target string) {
 		}
 	}
 	p.block.attackTarget = ""
-	if !p.InBlock() && !p.skipAlert {
+	if boundary.Clean {
 		p.block.attackTarget = target
 	}
+	return boundary
 }
 
 func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
+	return s.IngestWithCatalog(sessionID, text, inbox, nil)
+}
+
+func (s *Service) IngestWithCatalog(sessionID, text string, inbox *Inbox, rules *catalog.Set) error {
 	s.ingestMu.Lock()
 	defer s.ingestMu.Unlock()
 	if sessionID != s.sessionID {
@@ -73,10 +82,15 @@ func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
 		s.parser.block.attackTarget = ""
 	}
 	s.parser.inbox = inbox
-	delta := s.parser.Feed(text)
+	delta := s.parser.FeedWithCatalog(text, rules)
 	s.parser.inbox = nil
+	if inbox != nil {
+		inbox.unfinished = s.parser.InBlock()
+	}
 	if inbox == nil {
 		// A private chunk must not leave a target hint for later public reads.
+		// It can also hide a dismount or a recovery, or show one that must stay hidden.
+		s.parser.mount, s.parser.stun = mount{}, stun{}
 		s.parser.room.ClearQuestTargets()
 		s.parser.skipAlert = s.parser.pending.text != ""
 	} else {
@@ -107,6 +121,12 @@ func (s *Service) Snapshot() (Snapshot, bool, error) {
 		s.parser.describe(&snapshot)
 	}
 	return snapshot, found, nil
+}
+
+// ForgetCondition hides evidence that no longer belongs to a visible session.
+func (s *Snapshot) ForgetCondition() {
+	s.Riding, s.RidingSeenAt = nil, ""
+	s.Stunned, s.StunnedSeenAt = nil, ""
 }
 
 type memoryStore struct {

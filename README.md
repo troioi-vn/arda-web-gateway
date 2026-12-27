@@ -146,6 +146,7 @@ in a list of effects cannot establish a change.
 | «Удар в глаз снаги повреждает вас!», then «Кто-то» (from 0.3.23) | `maybe_blinded` | |
 | «Вы излечились от слепоты.» or «Вы прозрели.» | `sight_restored` | |
 | «Магический доспех, окружавший ваше тело, исчез.» | `effect_expired` | `доспех` |
+| «Ваша кожа перестала быть твердой, как камень.» (from 0.4.3) | `effect_expired` | `закаменеть` |
 | «Ваше тело отяжелело...» | `effect_expired` | `плавать` |
 | «Липа выбила оружие у вас из рук!» (from 0.3.23) | `disarmed` | |
 
@@ -156,11 +157,68 @@ kill, a new room or private input in between rules it out. The `blinded`
 option of `until` and `stop_on` covers both kinds, and the reason names the
 one observed.
 
+From 0.4.2, `arda_read` and `arda_send` also return a top-level `vision`
+estimate from the same session and output cursor. Acknowledging the inbox
+never changes it. It has no timer and never triggers treatment.
+
+| `vision` | Evidence |
+| --- | --- |
+| `unknown` | No reliable evidence, including a new session, private input, disconnection or an otherwise unexplained «Кто-то». |
+| `blinded` | A direct blindness message. A name in that same prompt block cannot cancel it. |
+| `maybe_blinded` | The eye strike and opponent change described above. This can persist after the fight. |
+| `clear` | Explicit recovery or a later prompt naming a visible opponent. |
+
+A recovery cancels an earlier eye strike in the same block. A subsequent
+strike can still cause a new warning. Check the estimate alongside the
+current combat and HP. `until.blinded` and `stop_on.blinded` keep their
+original event and unread semantics.
+
 From 0.3.27, «Вы потеряли 164320 опыта!» is reported as `xp_loss` with
 `amount`. The forms «Вы потеряли 1092 опыта.» and «Не удалось! Вы потеряли
 546 опыта.» count too. `xp_loss` works in `until` and `stop_on` for new lines
 only, and an old unread loss does not block a batch. The cost of a flight stays
 in `fled`. A loss does not confirm a recall.
+
+From 0.3.32, reads, sends and acks repeat `danger` while there is something to
+look at. An unread event cannot alert an agent that has stopped reading.
+
+- `fight`: the last public prompt named an opponent, even if HP is steady.
+  `stale` means that no prompt has arrived for 30 seconds.
+- `hp_loss`: HP fell between two prompts without an opponent. `lost` and `drops`
+  add up until HP recovers or a minute passes without another drop. The end of a
+  fight and equipment that lowers maximum HP do not count. The compact prompt
+  never names an opponent, so `fight_hidden` marks a loss seen there.
+
+From 0.4.3, `danger.last_drop` gives just the latest measured loss.
+`last_drop_context: "climb_fall"` means that drop coincided with an explicit
+failed climb. For 322 → 317 → 312 HP the second drop is 5 and the total is 10.
+A later drop replaces the context, even when its cause is unknown.
+
+From 0.4.5, the optional `danger.climb_loss_id` lets the CLI print an
+isolated climbing loss once on stderr. Use it only with the matching
+`session_id`. Each measured drop gets a new ID if every loss in the
+running total coincided with an isolated fall and there is no combat
+warning. If the ID is absent, repeat the warning. A mixed total can
+still have `last_drop_context: "climb_fall"`. MCP keeps returning the
+whole warning. This display ID has no effect on cursors or acknowledgements.
+
+For `hp_loss`, `loss_pattern` describes the last public measurements.
+
+| Value | Observation |
+| --- | --- |
+| `latest_drop` | HP fell at the latest prompt. |
+| `consecutive` | The last two or more prompts each showed a drop. |
+| `steady` | A later prompt showed no further loss. |
+| `partial_recovery` | HP rose but have yet to recover fully. |
+
+Check `seconds_ago` even for consecutive drops. A repeated warning alone
+cannot tell whether damage continues. It never sends, delays or blocks a command.
+
+`ranged_attack` is an event for each projectile that flies in, such as «Острый
+шип прилетает с севера.», including a miss. A next line that shows it hitting
+somebody else cancels the event. It works in `until` and `stop_on` for new lines
+only, so an old unread shot cannot trap a player under fire. It does not mean
+melee, and `state.fight` still comes from the prompt alone.
 
 `recall_risk` in reads and sends is advice to show before a recall, with `phase`
 and `seconds_ago`. The game help says that a recall during combat costs XP.
@@ -185,8 +243,14 @@ behind `cursor`:
 {"after": 560, "wait_ms": 15000, "until": {"search_done": true, "fight_starts": true}}
 ```
 
-`search.status` is `sent`, `running`, `found`, `not_found`, `not_started` or
-`uncertain`. A move, an attack, a recall or digging sent during the search makes
+From 0.5.13, «Это лишено смысла.» gives a waiting `копать` the status `refused`
+and wakes `search_done`, as «Нет смысла копать в этом направлении.» does. The
+words are general, so they count only as the direct answer to that very line,
+within 10 seconds and with its prompt. If the owner is in doubt, the dig stays
+`sent` and later reads `not_started`. Nothing is sent again.
+
+`search.status` is `sent`, `running`, `found`, `not_found`, `refused`,
+`interrupted`, `not_started` or `uncertain`. A move, an attack, a recall or digging sent during the search makes
 it `uncertain`, since a later «Вы нашли …!» could belong to that action.
 
 From 0.3.25, `spells` in reads and sends gives the elapsed time of `доспех`
@@ -196,6 +260,19 @@ line. Otherwise the spell was first seen in a list of effects and
 `listed_seconds_ago`, never the start. The end line, a complete list without
 the spell, death, private input or a new session drops the timer. A missing
 spell means no observation. The gateway never recasts.
+
+From 0.5.6, `spells` also covers `закаменеть`. The gateway knows no start
+line for it, so `start_observed` is always false and only a list of effects
+adds it. After a recast, request `эффекты` again. Until then an earlier
+table keeps counting down, or the spell is missing if its ending was seen.
+
+From 0.5.7, `подводное дыхание` follows the same rule. «На вашей шее выросли
+жабры.» never starts or extends a timer. Its ending is not built in. The
+catalog row `notice | подводное дыхание | Жабры на вашей шее сморщились и
+отвалились. | 26 Dec 2026, observed on land` drops the timer and raises one
+`effect_expired`. Without that row, only a complete list without the spell
+drops it, silently, and an estimate near zero can stay after it ended. Water stops
+are the same with or without this spell.
 
 `hours_left` is a separate estimate in game hours, as a range from `min` to
 `max`. It comes from the last table of effects minus the hours seen in prompts
@@ -222,8 +299,29 @@ picks the weapon up.
   `batch.sent`. Acknowledging never restarts a stopped batch.
 - After overflow, `unread.evicted_effect` retains the latest unread armour
   expiration missing from the list. `unread.evicted_alerts` retains the
-  corresponding entries for `плавать`, `disarmed` and each vision event. All count
-  towards `dropped` once.
+  corresponding entries for all other named expirations, disarm and each vision event. All count
+  towards `dropped` once. Each spell keeps a separate expiration.
+  The exact message for `закаменеть` is the only evidence used for its
+  expiration. It also drops the timer from 0.5.6. The gateway never recasts it.
+
+From 0.5.2, check both hands before leaving a fight if `arda_read` or
+`arda_send` returns `state.weapon_check`. The optional object survives
+victory, travel, inbox eviction and acknowledgement in the same session.
+`received_at` is the UTC time of the latest disarm report. The optional
+`last_room` is the last public room title known then. The game leaves the
+hand, item and exact drop location uncertain. This reminder never wakes a
+wait, blocks a send or creates another event.
+
+The CLI repeats the reminder on stderr and in the final JSON line, under
+`state.weapon_check` normally and `weapon_check` with `--brief`. Inspect
+`экипировка` for both weapons or a weapon and shield. A lone main weapon
+is conclusive only with a known single-weapon setup. A direct
+«Вы взяли в руки …» can resolve one outstanding disarm. After repeated
+disarms, check the full list. A pickup or refusal never clears the reminder.
+From 0.5.3, «Вы взяли хрустальный кинжал в левую руку.» makes an earlier
+single-weapon observation inconclusive. Even repeated confirmations for
+the left hand leave the other hand unknown. Inspect a complete list before
+leaving. See the [evidence rules](plan.md#weapon-checks-in-052).
 
 `loot_full` includes «В ваших карманах нет места.» in a shop. Check the
 inventory before assuming the purchase succeeded.
@@ -242,12 +340,34 @@ terminal text. Rewards and «Вы можете получить очередно
 the inbox, even during a command. A bare «слабость» counts only in the effects
 list. «К вам вернулась былая сила.» signals recovery.
 
-From 0.3.23, `weakness` and the other harmful effects read from that list
-are reported once per session until they end. An explicit recovery line ends
-them. Otherwise a complete later list without the effect, or «Вы не находитесь
+From 0.4.6, «Старый лох ослабил вас своими чарами.» raises `weakness`
+as soon as the public line is complete. The alert keeps the original line.
+If the cast was missed, the first list entry for «слабость» still raises it.
+Both sources share one active effect. Repeated casts, changed hours and
+acknowledgements do not rearm the alert. The cast alone cannot confirm a
+paced step, even when a prompt follows it immediately.
+
+As in 0.3.23, an explicit recovery line ends a tracked harmful effect.
+Otherwise a complete later list without the effect, or «Вы не находитесь
 под действием какой-либо магии.», raises one `effect_cleared` with the name in
 `effect`. Blindness, any other text inside the list, private input and a
 disconnect prevent that conclusion.
+
+From 0.4.1, `vulnerability` preserves a numeric row in the effects table
+that explicitly says «дает уязвимость к рубящему оружию» or names another
+damage type in that form. An effect name alone, an item description or
+a quoted row cannot establish this. Repeated readings of the same effect
+and damage type, even after acknowledgement, give one alert. A complete
+list without the source allows a later recurrence. Its absence alone
+cannot establish resistance.
+
+From 0.4.2, the direct weakness recovery keeps its `spell` kind and
+also carries `effect: "слабость"`. Both paths refer to the same recovery.
+A subsequent clean list adds no duplicate. «Вы больше не боитесь мечей
+и топоров.» raises `effect_cleared` for `проклятье меча` and allows a new
+warning for the corresponding slashing vulnerability. «Вы потратили
+заклинание впустую.» proves no recovery. None is a loss of protective
+magic for `effect_expired`.
 
 1. Review the events in order. An empty inbox is `"unread": {}`.
 2. Call `arda_ack` with the **same response's** `session_id` and `unread.through`.
@@ -272,8 +392,13 @@ Each `zone_reset` warning has its own time, original line, suggested `zone`
 and, when available, the `last_room` described before it. The player reports
 that NPCs can return on the next tick. Check the timestamp and look again before
 acting. A warning can be old, and a room can be stale. The gateway matches
-[known phrases](backend/internal/state/reset.go) without predicting a schedule.
+[known phrases](docs/phrases.md) without predicting a schedule.
 Archive-only zone names carry the label `архив`.
+
+From 0.5.0 the local gateway can [reload zone warnings and spell phrases](docs/catalog.md)
+without disconnecting. Use `gateway catalog check FILE` before staging an
+edit. The running gateway logs the accepted SHA-256 as `active_id`. A
+warning or timer start alone cannot confirm a movement step.
 
 #### Wake on an event
 
@@ -298,6 +423,7 @@ From 0.3.19, `wake.low_hp` gives the first reading below the requested limit,
 even when a different event woke the reader first in the same window.
 For example, 192 → 129 → 180 can return `wake.low_hp` of 129 and
 `state.prompt.hp_current` of 180. Check both before acting.
+From 0.5.10, `stun_ends` wakes on a new «Вы пришли в сознание.».
 A disconnect ends the wait. If time runs out first, `wake` is absent and
 `timed_out` is true.
 
@@ -309,6 +435,61 @@ A disconnect ends the wait. If time runs out first, `wake` is absent and
   `fight_ends` when there is no fight. `hp_drops` needs a new prompt with less health.
 - `quiet_ms` keeps collecting for a moment after the event. Leave it out to return
   immediately. `min_prompts` cannot be combined with `until`.
+
+##### Wait for a zone warning
+
+From 0.5.1, `arda_read` accepts `until.zone_reset` for every zone in the
+[active catalog](docs/catalog.md). With the local Python client, run
+
+```sh
+python3 arda.py read --until zone_reset --wait 28000 --brief
+python3 arda.py read --after 412 --until zone_reset,fight_starts,hp_drops --wait 28000 --brief
+```
+
+Replace 412 with the last output cursor from this session. The equivalent
+MCP arguments for the second command are
+
+```json
+{"after":412,"wait_ms":28000,"until":{"zone_reset":true,"fight_starts":true,"hp_drops":true}}
+```
+
+Without a positive `after`, only warnings arriving during the wait count.
+An older unread warning stays visible without waking the reader. A positive
+cursor includes warnings that arrived between calls. After a timeout, use
+the returned cursor to catch a late line. Reusing an earlier cursor can
+return the same reason again without creating another event.
+
+Check `wake.reasons` for `zone_reset` and review `unread.events` for zone
+names, timestamps and the last known room. A wait reports this reason once
+even if several zones warned. Every warning keeps its own inbox ID.
+Reading never acknowledges events. A warning signals a possible upcoming
+reset. Check the room again before relying on its contents. No wait
+predicts a respawn, chooses a destination or starts a command. This condition
+is available only on reads.
+
+##### Wait for the next quest
+
+From 0.4.1, a passive `arda_read` can wait for the standalone message
+«Вы можете получить очередное задание.» Use a positive `after` from this
+session to include a message received between calls. Omit it to start now.
+
+```json
+{"after": 412, "wait_ms": 28000, "until": {"quest_ready": true, "fight_starts": true}}
+```
+
+Look for `quest_ready` in `wake.reasons`. A cooldown, an offer, a reward,
+a cancellation, quoted speech and an older unread alert cannot satisfy
+this condition. The inbox still uses `quest`. Acknowledging an event
+does not move the output cursor. The wait never sends a game command,
+accepts a quest or confirms that the offer is still available.
+
+Маслютик pays everyone in the tavern aloud, and the sentence about the reward
+names nobody. From 0.5.17 the gateway looks at the lines before it in the same
+prompt block: who handed the quest in, and whom he thanked. Your reward stays a
+`quest` event, using `APP_CHARACTER_NAME` or «Вы сообщили Маслютику…». Somebody
+else's reward makes no event and stays in the text. If those lines are missing
+or disagree, the event text starts with `Адресат неизвестен: `. Such an event
+does not confirm your hand-in. Check `задание время` and `очки`.
 
 #### Check a custom prompt
 
@@ -335,7 +516,7 @@ Each is also an optional condition for both `until` and `stop_on`.
 
 | Condition | Observation |
 | --- | --- |
-| `in_water` | «Вы теряете силы в борьбе с волнами!» or falling into the water beside a mount |
+| `in_water` | «Вы теряете силы в борьбе с волнами!», «Вы теряете силы и идете ко дну!» (also `идёте`) or falling into water beside a mount |
 | `swimming` | «Вы поплыли на юг.» or another compass direction. This can happen without a command. The wording alone cannot identify a current. |
 | `fled` | «Вы убегаете из битвы, потеряв 55 очков опыта.» The amount varies. Voluntary and automatic flight can look alike. |
 
@@ -361,8 +542,16 @@ belongs to the inbox, the cursor to the output. A past warning cannot
 establish the current location. Check the terminal and `arda_read.unread`,
 including `evicted_water` on overflow. Acknowledge only the reviewed
 `session_id` and `through`. Acknowledging does not restart a dropped route.
-For an emergency, send one explicit command without `stop_on`. The
+For an emergency, send one explicit command without `stop_on`. No ack
+is needed. Choose a known exit, a spell or a scroll yourself. The game
+can refuse all three. Check the response and the latest public prompt.
+Never retry automatically. This does not cancel an existing batch. The
 browser remains available. Earlier `fled` alerts do not block a new batch.
+
+From 0.5.5, a complete sinking warning also triggers `in_water` before
+the prompt. It carries its own occurrence ID. Use the latest prompt for
+HP and movement. A warning alone cannot establish a measured loss. The
+independent `danger` observation reports recent HP loss outside combat.
 
 Pass `water_ack` from a preflight `arda_read` unchanged to `arda_send` in
 the same session, including zero. This also stops the request if another
@@ -399,6 +588,15 @@ in the local inbox. The generic seated refusal only counts for a recognized
 movement command whose reply contains it. For example, a seated refusal
 to use a skill cannot stop a subsequent direction.
 
+From 0.4.2, any new `loot_full` during a paced request stops the
+remaining steps, including with `"stop_on": {}`. Check the refusal in
+`batch.detail` and review the inbox. The same warning cannot prevent a
+later independent request at the gateway. Client scripts may require
+explicit review first. The number in `2.сумка` selects a container but
+cannot establish its owner. Bag, corpse, ground and shop refusals all
+remain visible. Use pacing whenever a step depends on a pickup. An
+ordinary multi-command send can already have queued its whole input.
+
 From 0.3.22, a paced `убить осина` can stop early with
 `batch.reasons: ["attack_unconfirmed"]`. This requires a known noncombat
 prompt and a first prompt after dispatch with no preceding text, a matching
@@ -432,6 +630,32 @@ For example, «Кривоногий человечек убит!» and a calm pr
 `убить человечек` stop the batch even without an intervening combat prompt.
 The room count has additional safeguards described below.
 
+`fight_ends` needs the fight to end while the batch runs. It lets the first line
+through in a calm room, because that line may start the fight. To continue a fight
+and nothing else, set `require_fight` next to `stop_on` (0.5.15):
+
+```json
+{"session_id": "…", "commands": ["лягнуть", "лягнуть"], "require_fight": true, "stop_on": {"fled": true, "hp_below": 150}, "wait_ms": 7000}
+```
+
+Right before each line is written, the first one included, the gateway looks at
+the last thing the game showed. If that is not a complete prompt with an opponent,
+the line and the rest are dropped. It also works without `stop_on` and then still
+waits for each answer.
+
+- `not_fighting` in `batch.reasons`: no fight is on. With an empty `batch.sent`
+  nothing left. The same reason after a sent line means that the game answered
+  «Непонятно, в кого вы целите …» or «Это умение пригодится вам во время боя.»
+  That line was too late, and `completed` stays false.
+- `fight_unknown`: text without its prompt, half a prompt, the compact format,
+  an unsupported prompt, or no prompt for 30 seconds. Read before deciding.
+- `batch.sent` lists exactly the lines that left. Nothing is sent again.
+- With `fight_ends` as well, a kill inside the batch may be reported as either.
+- Another opponent still counts as a fight. Don't set it for `убить`.
+
+The gateway knows only what it has read. If the opponent dies in the game while
+the line or the prompt is on its way, one line can still arrive too late.
+
 While a batch runs, call `arda_read` with `{}` to check `active_batch`.
 It lists the expanded route or actions in order. `sent` counts lines handed
 to the writer. `remaining` counts unsent lines, including any queued step.
@@ -458,7 +682,12 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   an earlier batch. It stays in the output. The refusal applies to the line
   it answers, so a subsequent attack waits for its own reply. Real combat
   transitions, HP thresholds and incapacitation are still checked throughout.
-- If you are already in a fight, or already below `hp_below`, nothing is sent.
+- With `fight_starts` an existing fight blocks the first step. With
+  `hp_below` an initial low reading blocks it too. From 0.5.5 this last
+  case also reports `wake.already_true`, `wake.reasons` containing
+  `hp_below` and `wake.low_hp` from admission. Use `batch.reasons`
+  for all simultaneous stops. A drop after dispatch can still stop
+  further steps without this initial reading.
 - A step without a recognized answer for 10 seconds stops with `reply_timeout`.
   A leading blank line can make an answer look like an ambient message.
   The gateway recognizes the score from `очки`. For `задание отменить`,
@@ -479,11 +708,39 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   command for 2 or 3 seconds. Allow about 5 seconds of `wait_ms` for that
   command. If it still times out, `timing.held_by` names the skill and
   `reply_token` can follow a recognizable step. `выследить` itself reports
-  `reply_outcome` `trail_found` or `no_trail`.
+  `reply_outcome` `trail_found` or `no_trail`. From 0.5.18 the diagonal
+  directions count too. Before that «Следы уходят на юго-восток.» gave no
+  outcome and marked the room stale with `departure`. From 0.5.20
+  exactly «Следы уходят вниз.» is a trail as well, and from 0.5.22
+  «Следы уходят вверх.» A trail adds no exit to
+  `state.room`.
+- From 0.5.19 «Дорога уходит в горы.» in the answer to `скан` no longer makes the
+  room stale, and from 0.5.22 neither does «Едва заметная тропинка уходит на
+  карниз.» The line must stand directly below a side such as `===( восток )===`. Any
+  other line about leaving still counts as a departure, during a scan too.
+- From 0.5.23 «Большая труба выходит из пола и уходит в потолок.» counts as a
+  thing in the room when it stands in the list below the exits of a titled room,
+  before any empty line. It appears in `contents`, not in `changes`. Anywhere
+  else the words still mean a departure, and they never clear an older `stale`.
 - `forced_move` and `flee_impossible` in `until` and `stop_on` catch a fall into
-  an unseen place and «Вам некуда бежать!». New lines only. After a fall
+  an unseen place, a summons (0.3.32) and «Вам некуда бежать!». New lines only. After a fall
   `state.room` keeps the old title, stale with reason `forced_move`, but has no
   exits or contents until the next description.
+  A summons is one event even though it takes two lines, and the description
+  that follows it becomes the current room.
+  From 0.5.14, «Страж вытолкал вас за дверь.» is a `forced_move` too. The game
+  shows the guarded room and the way back in one answer, so read `state.room`
+  and not the first title in the text.
+  From 0.5.24 so are five exact lines about the wind in a well, listed as
+  `carriedAway` in hazard.go. One answer can show several rooms. `state.room` is
+  the last complete one, or stale without exits if the last was cut short.
+  Equal lines in a row share one event with a `count`.
+- A chat line, hunger or an arrival can share a block with the answer behind it.
+  From 0.3.32 a room then still answers a direction or `смотреть`, and a corpse
+  list answers `смотреть в`. An unknown line, a departure or a summons in front
+  of the room leaves the step unanswered.
+- «Не помню ни о каких заданиях...» answers `задание отменить` with
+  `quest_refused`. Nothing was cancelled there.
 - `storage_full` in `until` and `stop_on` catches Кладовщик carrying an item out
   of a full room. Each item is a separate event. New lines only.
 - Each spell takes about 3 seconds. Allow about 4 seconds of `wait_ms` per
@@ -497,12 +754,21 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   `move_blocked` even if you omitted that condition. The remaining steps
   stay unsent. The same stop applies to a direct, recognized casting
   failure such as «На середине фразы волшебная сила покинула вас.».
+  From 0.4.0 this includes a standalone «У вас кончился воздух в легких,
+  и вы с шумом перевели дыхание» and the observed line ending in «перевели ды».
+  A complete prompt must follow. Quoted text and partial lines cannot close the step.
   «Не удалось.» alone is ambiguous. To continue, the spell must show a titled room
   and exits. A tick or a generic message cannot confirm the move.
   Ordinary sends without `stop_on` still queue the entire list at once.
+  Only a `смотреть` that meets darkness can cut one short, see `dark` below.
 - `wait_ms` defaults to 30000 here. When it runs out, `wait_expired` stops the
   batch. Both timeouts drop the remaining steps. Check `batch.reasons` for
   both, since only `wait_expired` sets `timed_out` on a paced send.
+- From 0.4.5, «Вы никак не можете освободиться от цепких веток...» by
+  itself cannot advance a paced batch, even with a prompt. A separate
+  answer can still arrive within the original budget. If it expires,
+  inspect the output from `batch.read_after` before deciding what to do.
+  The line establishes neither a delay duration nor the outcome of a scan.
 - A paced timeout reports `batch.timing` when safe. `step` is the one-based
   index of the last actual dispatch in `sent` (zero if none). `prior_ms`
   covers earlier steps. `before_send_ms` covers preparing and queueing this
@@ -515,6 +781,9 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   `batch.timing.unmatched` distinguishes no fresh nonempty candidate
   (`no_reply_block`), a candidate assigned to an earlier command
   (`earlier_step`) and other mismatches (`incompatible_reply`).
+  From 0.5.24 a line keeps its place beyond ten seconds, for up to a minute,
+  while the game has sent no prompt since. Its late answer then cannot confirm
+  the next command, which may end with `earlier_step`.
   No text is added to logs.
 - If the **last sent** step still awaits a recognizable answer, use
   `arda_read({"reply_token":"TOKEN","wait_ms":1500})` with
@@ -524,15 +793,63 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   events before acting. A match can mean failure.
   - `колд возврат` yields `recall_room` for a direct titled room with exits.
     Check the destination. `recall_blocked` and `recall_fizzled` mean no return.
+    From 0.5.4, a standalone «Вы уже на месте.» yields `recall_already`
+    and stops a paced batch with `move_blocked`. It supplies no destination.
+    A direct isolated «Ваши глаза ничего не видят!» yields
+    `recall_unconfirmed` and stops the batch with that reason. Both require
+    a complete prompt. A match can leave travel unresolved. Do not retry.
+    While uncertain, MCP omits `state.location`, clears exits and quest
+    markers, and labels the historical room `stale` with `recall_unconfirmed`.
+    A later refusal cannot restore it. Wait for a new titled description
+    with exits. A prior described room followed immediately by a refusal keeps
+    its title and original time, with the usual stale movement flag.
     A direct standalone «Камешек закатился в вашу обувь и помешал
     сосредоточиться.» followed by a prompt is a fizzle.
+    From 0.5.12, so are «Голова кружится, вы не можете вспомнить нужных слов.»
+    and «В этой безумной битве вы не смогли вспомнить нужных слов.». They
+    refuse the spell alone.
+    From 0.5.25, «В этом месте магия не работает.» in the same position yields
+    `recall_blocked` for a recall and `spell_failed` for another spell. The first two set neither `state.stunned` nor `helpless`,
+    and other commands still work.
+  - From 0.5.12, an ordinary send with `wait_ms` sets the top-level
+    `reply_outcome` when the game refused one of its spells: `recall_fizzled`
+    or `recall_blocked` for `колд возврат`, `spell_failed` for another.
+    Nothing is withdrawn. A paced batch reports `spell_failed` in
+    `batch.reply_outcome` for its last step and goes on. Only a refused
+    recall stops it. A refused recall no longer hides a room described before
+    it, including one described right after a flight, or on a repeated try.
+    The room stays `stale`. A flight or a fall without a new description
+    still leaves the place unknown.
+  - From 0.5.11, a plain `смотреть` answered by «Темно хоть глаз выколи...»
+    yields `dark`. The place is unknown, although exits may be listed. A paced
+    batch always stops with that reason. An ordinary send drops its own lines
+    that are still queued, except when the prompt shows a fight. With `wait_ms`
+    it then returns a `batch` report. From 0.5.22 the gateway decides this as it
+    parses the darkness, so a slow waiter, an expired one or `wait_ms` 0 lets no
+    line through. Without a waiter there is no report. Other sends keep their
+    place. A line can already have left before the answer arrived, so use
+    `stop_on` when a later line depends on the look.
+    `смотреть восток` and movement keep their previous handling.
+  - From 0.5.16, `стиль уклонение`, `стиль защита` and `стиль обычный` (or
+    `style evasive`, `defensive`, `standard`) yield `style_set` or
+    `style_failed`. A failure completes the step and a batch goes on, as with
+    a refused spell. The gateway knows the exact success and failure line of
+    each. That line passes over unanswered help, attacks and other named
+    styles to its own command, and never confirms another style. Any other
+    answer to `стиль`, an abbreviated style, `агрессивный` and `безумие` keep
+    the ordinary order and yield no outcome.
   - A direction or `смотреть` can yield `room_shown`. `эффекты` can yield
     `effects` for the list heading or `no_effects` for the standalone negative
     reply, even after a blank line. Neither proves protection from water.
-  - Bare `где` yields `zone_list` after the bilingual zone heading, at
-    least one row with a 37-character name field and a complete prompt.
-    Names and locations stay in the ordinary terminal
-    text. No roster is added to the result, inbox or database. A targeted
+  - Bare `где` yields `zone_list` after the Russian zone heading with an
+    optional English translation, at least one row with a 37-character name
+    field and a complete prompt. From 0.5.5 the translation may contain
+    an apostrophe between letters, as in `Bandit's lair`. The optional MCP
+    observation `state.zone`
+    contains the Russian `name` and UTC `received_at`. Recognized movement
+    attempts, changed rooms and private input clear the observation.
+    Chat and `zone_reset` cannot establish a zone. Names and locations stay
+    in terminal text. No roster enters state, inbox or database. A targeted
     search such as `где поползень` keeps its existing reply handling.
   - `сохранить` and `задание отменить` yield `saved` and `quest_cancelled`.
   - `batch.reply_unavailable` can indicate an unsupported command such as a
@@ -573,8 +890,32 @@ effect together. If a new exits line has no identifiable title, the previous
 location is cleared. Repeated looks and moves between identically named
 rooms cannot be distinguished by title alone.
 
-`state.position` is `standing`, `resting`, `sleeping`, `fighting`, `unconscious` or
-`unknown`. `state.fight` has the opponent and its condition, in the game's own words.
+`state.position` is `standing`, `sitting`, `resting`, `sleeping`, `fighting`,
+`unconscious` or `unknown`. From 0.5.8, a fall while dismounting gives `sitting`
+at once, as does «Вы не можете сделать этого в сидячем положении.» Rising
+restores `standing`. The refusal still counts as `move_blocked` only for a move.
+
+From 0.5.8, `state.riding` is true on a mount and false after an observed
+dismount, with the time of the evidence in `state.riding_seen_at`. A rider
+keeps `standing`, because the game lets the mount walk. The field is missing
+when unknown: in a new session, after private input or death, and when a true
+value meets a fight, a flight, a forced move, waves, sleep or rest. «Вы сидите
+верхом» in `очки` restores it. It never blocks a send. A recall or a mount
+that dies outside those cases can leave an old true, so check the time.
+
+From 0.5.10, `state.stunned` is true after «… оглушил вас своим мощным ударом!»
+or «Вы беспомощны!» and false after «Вы пришли в сознание.», with the time in
+`state.stunned_seen_at`. During the stun the game refuses commands while the
+fight goes on, so `position` stays `fighting`. The field is missing when unknown:
+in a new session, after private input or death, and at zero HP, which is
+`incapacitated` instead. It never blocks a send and raises no unread event.
+A paced batch lists refused lines in `batch.helpless`. They had no effect, even
+if `completed` is true. The batch goes on, except after a refused `колд возврат`,
+or a refused direction with `move_blocked`. Wait for the end with
+`until.stun_ends` and the cursor of the refused send. Thunder and stuns of
+other characters do not count.
+
+`state.fight` has the opponent and its condition, in the game's own words.
 `state.room` has `exits` with a `closed` flag and `contents` with a `count` per line.
 ANSI colors identify creatures and items. Recognized blood pools, severed
 limbs and corpses also get `kind: item` without color. A glowing halo stays
@@ -590,6 +931,15 @@ deaths, the end of combat and fleeing can set `stale`. The latest arrivals,
 departures and door changes appear in `changes`. «Темно хоть глаз выколи...»
 clears both `room` and `location` immediately and raises `light`.
 
+From 0.5.9, a `light` event has a `cause`. `light_source` means that the text
+names a lamp or orb that dims or goes out, perhaps another character's.
+`dark_view` means that a described place is dark. The game prints the same
+line, with or without exits, for the current room and for an adjacent one
+viewed with `смотреть восток`. The gateway does not guess which. A plain
+`смотреть` and `экипировка все` settle it. A lit view of an adjacent place can
+also replace `room` until the next plain `смотреть`. The field changes no
+stop, wait or acknowledgement.
+
 From 0.3.18, compare `state.room.seen_at` across reads. The same timestamp
 means you are still looking at the same observation. Time, empty prompts
 and asking for a quest do not, by themselves, set `stale`. A stale room
@@ -601,14 +951,17 @@ includes `stale_reason`. A fresh description clears it.
 | `arrival`, `departure`, `occupant_motion`, `open_close` | A change line was seen. Check `changes` for its wording. |
 | `death`, `fight_ended`, `fled`, `swimming` | A death line, end of combat, flight or swimming was observed. The victim or destination may be unknown. |
 | `zone_reset_warning` | The zone announced a possible reset. This cannot establish a respawn. |
-| `forced_move` | The character fell into an unseen place. Exits and contents are empty, and no later event replaces this reason until a new description. |
+| `passage_dug` | «Вы прокопали проход!» The listed exits predate it. |
+| `forced_move` | The character fell, was summoned or was carried by the wind into an unseen place. Exits and contents are empty, and no later event replaces this reason until a new description. |
 | `target_gone`, `quest_changed` | A missing-target response or a quest transition made the old observation unsafe. |
 | `unsupported_prompt` | The parser lost a reliable prompt boundary. |
 
 A complete, titled, non-stale room can have `quest_target: true` on an
 individual `contents` entry. Only an explicit leading `[ЦЕЛЬ]` tag among
 the occupant's status tags qualifies. The original text and separate
-counts for marked and unmarked occupants remain available. A quest offer
+counts for marked and unmarked occupants remain available. Known status tags
+are auras, `В полете`, `Пьян`, `Прячется` and, from 0.5.16, `Невидим`,
+`Прозрачно`, `Плавает` and `В гневе`. An unknown tag next to `[ЦЕЛЬ]` hides the flag. A quest offer
 or `где хоббит` cannot establish a marked occupant. A stale row can still
 contain the old tag in its text. Check the timestamp and look again before
 acting. Absence of the flag does not prove the target is absent.
@@ -661,11 +1014,23 @@ over WebSocket. The Go gateway owns the Telnet socket.
   lets a reconnecting tab catch up and an agent wait for more text without
   repeating a command. The [parser](backend/internal/state/parser.go) makes
   its best guess at the room and stats. When in doubt, read the actual text.
+- **A guard lasts until dispatch.** The [hazard policy](backend/internal/state/hazard_policy.go)
+  distinguishes unread alerts at admission from new evidence during a route.
+  From 0.4.0 the final writer check also covers requested `fled` and
+  `sight_restored` events. Old occurrences of these two still allow a new route.
+- **An answer needs an owner.** The [matcher](backend/internal/reply/match.go)
+  compares prompt evidence with recent actions in dispatch order. It cannot
+  send commands. Identical attempts have distinct identities even at the same cursor.
 
 ## Local development
 
 - `make test` runs Go race tests, Vitest, TypeScript and the production UI build.
   Go's race detector requires CGO and a C compiler.
+- From `backend`, run `go test ./internal/httpapi -run 'TestMCPContract|TestHazardMatrix'`
+  for the offline [0.3.32 contract](backend/internal/httpapi/testdata/mcp-0.3.32.json)
+  and the [hazard cases](backend/internal/testgame/hazards.go). The fixture includes
+  a fingerprint of each tool schema plus normalized read, stop and late reply results.
+  Review any change against the previous server before updating the fixture.
 - For hot reload run `make run-backend` and `make dev-frontend` in separate shells.
   Open [Vite](http://127.0.0.1:5173/). The proxy forwards HTTP and WebSocket traffic.
 - Edit the [OpenAPI contract](api/openapi/gateway.v0.yaml) before HTTP or event

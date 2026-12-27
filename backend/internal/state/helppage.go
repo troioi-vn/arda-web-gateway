@@ -36,7 +36,8 @@ type helpScan struct {
 
 const maxHelpLines = 400
 
-func (h *helpScan) line(line, lower string, hidden bool) {
+func (h *helpScan) line(f lineFacts, hidden bool) {
+	line, lower := f.text, f.lower
 	if hidden {
 		h.dirty = true
 	}
@@ -46,7 +47,7 @@ func (h *helpScan) line(line, lower string, hidden bool) {
 	}
 	if len(h.lines) == maxHelpLines || strings.HasPrefix(line, "*:") || strings.HasPrefix(lower, "выходы:") || strings.HasPrefix(lower, "совет:") ||
 		tellPrefix.MatchString(lower) || spokenLine.MatchString(line) || changeReason(line) != "" || deathLine.MatchString(line) ||
-		weatherLines[lower] || lineKind(lower) != "" || hazardKind(lower) != "" || alertKind(lower) != "" || searchResult("search", lower) != "" || searchResult("dig", lower) != "" {
+		weatherLines[lower] || f.kind != "" || f.hazard != "" || f.zone != "" || f.started != "" || alertKind(lower) != "" || searchResult("search", lower) != "" || searchResult("dig", lower) != "" {
 		h.lines, h.dirty = nil, true
 		return
 	}
@@ -55,7 +56,8 @@ func (h *helpScan) line(line, lower string, hidden bool) {
 
 func (b *blockStart) page() *HelpPage {
 	h := &b.help
-	if h.dirty || !h.blankEnd || b.newlines == 0 || len(h.lines) < 2 {
+	// A zone with a long name has a heading as long as a line of prose.
+	if b.zoneHeader != "" || h.dirty || !h.blankEnd || b.newlines == 0 || len(h.lines) < 2 {
 		return nil
 	}
 	first := h.lines[0]

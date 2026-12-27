@@ -115,10 +115,15 @@ func TestHPBelowManaAndPacedBoundary(t *testing.T) {
 	a.upstream.SetResponse("пнуть", "Ответ."+combatReading(149, 0))
 	in := args{"session_id": a.id, "commands": []string{"пнуть", "пнуть"}, "stop_on": args{"hp_below": 150}, "wait_ms": 1500}
 	r := a.call("send", in)
-	if !slices.Equal(r.Batch.Reasons, []string{"hp_below"}) || len(r.Batch.Sent) != 1 || len(r.Batch.Dropped) != 1 || r.State.Prompt.MACurrent != 0 || r.State.Prompt.MAMax != 332 {
+	if r.Wake != nil || !slices.Equal(r.Batch.Reasons, []string{"hp_below"}) || len(r.Batch.Sent) != 1 || len(r.Batch.Dropped) != 1 || r.State.Prompt.MACurrent != 0 || r.State.Prompt.MAMax != 332 {
 		t.Fatal(r.Batch, r.State)
 	}
-	if b := a.call("send", in).Batch; len(b.Sent) != 0 || len(b.Dropped) != 2 || !slices.Equal(a.sent(), []string{"пнуть"}) {
+	r = a.call("send", in)
+	a.wantWake(r, true, "hp_below")
+	if r.Wake.LowHP == nil || *r.Wake.LowHP != 149 {
+		t.Fatal(r.Wake)
+	}
+	if b := r.Batch; len(b.Sent) != 0 || len(b.Dropped) != 2 || !slices.Equal(a.sent(), []string{"пнуть"}) {
 		t.Fatal(b)
 	}
 	a.upstream.SetResponse("очки", "Ответ.\n"+strings.Replace(compactPrompt, "360/360м", "0/420м", 1))
@@ -171,7 +176,7 @@ func TestHPBelowOneChunkAndEverySplit(t *testing.T) {
 	initial := combatReading(192, 310)
 	burst := combatReading(129, 0) + combatReading(188, 12)
 	for i := 0; i <= len(burst); i++ {
-		o := gateway.Output{History: []string{initial, burst[:i], burst[i:]}}
+		o := gateway.Output{History: chunksOf(initial, burst[:i], burst[i:])}
 		w, _ := replay(o, 1, []condition{hpBelow(150)})
 		if w == nil || w.LowHP == nil || *w.LowHP != 129 || w.AlreadyTrue || !strings.Contains(w.Detail, "129/250") {
 			t.Fatalf("split %d: %+v", i, w)
@@ -181,7 +186,7 @@ func TestHPBelowOneChunkAndEverySplit(t *testing.T) {
 
 func TestHPBelowPrivatePrefix(t *testing.T) {
 	line := combatReading(125, 77)
-	o := gateway.Output{PrivateThrough: 1, History: []string{line[:7], line[7:]}}
+	o := gateway.Output{PrivateThrough: 1, History: chunksOf(line[:7], line[7:])}
 	if w, _ := replay(o, 1, []condition{hpBelow(150)}); w != nil {
 		t.Fatal("private prefix woke reader", w)
 	}
@@ -222,4 +227,36 @@ func TestHPBelowWaitEndsAtDisconnect(t *testing.T) {
 		t.Fatal(r)
 	}
 	a.wantWake(a.call("read", args{"until": args{"hp_below": 150}}), true, "hp_below")
+}
+
+func TestInitialHPWithUnreadWater(t *testing.T) {
+	a := newAgent(t)
+	a.settle(prompt(85, 0, "") + waves + "\n")
+	r := act(a, 1200, args{"hp_below": 170, "in_water": true}, "юг", "юг")
+	a.wantWake(r, true, "hp_below")
+	if r.Wake.LowHP == nil || *r.Wake.LowHP != 85 || len(r.Batch.Sent) != 0 || !slices.Contains(r.Batch.Reasons, "in_water") || !slices.Contains(r.Batch.Reasons, "hp_below") || len(r.Batch.Water) != 1 {
+		t.Fatal(r.Batch, r.Wake)
+	}
+	a.upstream.AssertNoCommand(t, 80*time.Millisecond)
+}
+
+func TestUnknownHPBeforePacedSend(t *testing.T) {
+	a := newAgent(t)
+	a.upstream.SetResponse("смотреть", room("Двор.")+prompt(170, 50, ""))
+	r := act(a, 1200, args{"hp_below": 170}, "смотреть")
+	if r.Wake != nil || !r.Batch.Completed || !slices.Equal(a.sent(), []string{"смотреть"}) {
+		t.Fatal(r.Batch, r.Wake)
+	}
+}
+
+// An earlier incomplete page cannot answer a new look. No public HP has
+// been measured yet, so hp_below must not block dispatch or claim the stop.
+func TestIncompletePageBeforeFirstHP(t *testing.T) {
+	a := newAgent(t)
+	a.settle("Добро пожаловать.\n")
+	a.upstream.SetResponse("смотреть", room("Двор.")+prompt(170, 50, ""))
+	r := act(a, 550, args{"hp_below": 170}, "смотреть", "юг")
+	if r.Wake != nil || !r.Batch.ReplyPending || !slices.Equal(r.Batch.Reasons, []string{"wait_expired"}) || !slices.Equal(a.sent(), []string{"смотреть"}) || !slices.Equal(r.Batch.Dropped, []string{"юг"}) {
+		t.Fatal(r.Batch, r.Wake)
+	}
 }

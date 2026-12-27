@@ -8,7 +8,7 @@
  */
 
 /**
- * Best guess from recognized lines and the prompt.
+ * Best guess from recognized lines and the prompt. Riding keeps standing.
  */
 export type StateSnapshotPayloadPosition = typeof StateSnapshotPayloadPosition[keyof typeof StateSnapshotPayloadPosition];
 
@@ -16,6 +16,7 @@ export type StateSnapshotPayloadPosition = typeof StateSnapshotPayloadPosition[k
 // eslint-disable-next-line @typescript-eslint/no-redeclare
 export const StateSnapshotPayloadPosition = {
   standing: 'standing',
+  sitting: 'sitting',
   resting: 'resting',
   sleeping: 'sleeping',
   fighting: 'fighting',

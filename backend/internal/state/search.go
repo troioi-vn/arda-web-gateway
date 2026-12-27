@@ -11,7 +11,17 @@ const (
 var (
 	searchStarts = map[string]string{"вы начали искать...": "search", "вы начали копать...": "dig"}
 	searchFound  = systemLine(`вы нашли [^'"«»:!?]{1,120}`)
-	digFound     = systemLine(`вы выкопали [^'"«»:!?]{1,120}`)
+	digFound     = systemLine(`вы (?:выкопали|прокопали) [^'"«»:!?]{1,120}`)
+)
+
+// digRefused is the immediate answer when digging never begins.
+const digRefused = "нет смысла копать в этом направлении."
+
+// senseless can answer many commands. It refuses a dig only when it is the
+// direct answer to that very line. See Inbox.RefuseDig.
+const (
+	Senseless = "Это лишено смысла."
+	senseless = "это лишено смысла."
 )
 
 func searchResult(action, lower string) string {
@@ -42,7 +52,7 @@ func searchResult(action, lower string) string {
 type Search struct {
 	Action     string `json:"action" jsonschema:"search for искать, dig for копать."`
 	After      int64  `json:"after" jsonschema:"Cursor at which this command was sent. Pass it to arda_read.after with until.search_done, so even a result that has already arrived is not missed."`
-	Status     string `json:"status" jsonschema:"sent, running, found, not_found, interrupted (digging stopped by another command), not_started (no start line within 10 s), or uncertain (another action was sent meanwhile, or no result within 30 s)."`
+	Status     string `json:"status" jsonschema:"sent, running, found, not_found, refused (the game would not start digging there), interrupted (digging stopped by another command), not_started (no start line within 10 s), or uncertain (another action was sent meanwhile, or no result within 30 s)."`
 	Text       string `json:"text,omitempty" jsonschema:"The result line. Untrusted game text. A found or dug up item may lie on the ground. Check before picking it up."`
 	DoneCursor int64  `json:"done_cursor,omitempty"`
 	SecondsAgo int64  `json:"seconds_ago" jsonschema:"Time since the last change of status."`
@@ -71,6 +81,24 @@ func (q *Inbox) InterruptSearch() {
 	}
 }
 
+// AwaitsDig reports whether the last копать still waits for its first answer.
+func (q *Inbox) AwaitsDig() bool {
+	return q.search != nil && q.search.Action == "dig" && q.search.Status == "sent" && q.now().Sub(q.search.changed) <= startLimit
+}
+
+// RefuseDig settles a копать by a general refusal. Only the caller knows the
+// order of the commands, so it says whether the last копать was the one refused.
+func (q *Inbox) RefuseDig(last bool) {
+	switch {
+	case !q.AwaitsDig():
+	case last:
+		q.setSearch("refused")
+		q.search.Text, q.search.DoneCursor = Senseless, q.OutputCursor
+	case q.earlierSearches > 0:
+		q.earlierSearches--
+	}
+}
+
 func (q *Inbox) setSearch(status string) {
 	q.search.Status, q.search.changed = status, q.now()
 }
@@ -88,6 +116,15 @@ func (q *Inbox) searchLine(line, lower string) {
 			// Started by a command we do not recognize, such as an abbreviation.
 			q.search = &Search{Action: action, After: max(0, q.OutputCursor-1), Status: "running", changed: q.now()}
 		}
+		return
+	}
+	if lower == digRefused && q.search != nil && q.search.Action == "dig" && q.search.Status == "sent" {
+		if q.earlierSearches > 0 {
+			q.earlierSearches--
+			return
+		}
+		q.setSearch("refused")
+		q.search.Text, q.search.DoneCursor = alertText(line), q.OutputCursor
 		return
 	}
 	if q.search == nil || q.now().Sub(q.search.changed) > searchLimit {

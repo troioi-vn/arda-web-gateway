@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
 	"github.com/athanasius/arda-web-gateway/backend/internal/config"
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
@@ -46,6 +47,10 @@ type suggestionProvider interface {
 }
 
 func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+	return NewRouterWithCatalog(cfg, logger, nil)
+}
+
+func NewRouterWithCatalog(cfg config.Config, logger *slog.Logger, rules *catalog.Store) http.Handler {
 	if cfg.QueueSendInterval <= 0 {
 		cfg.QueueSendInterval = 500 * time.Millisecond
 	}
@@ -60,17 +65,18 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	stateService := state.NewService(cfg.SQLitePath, logger)
 	suggestionClient := suggestions.NewOpenRouterClient(cfg.OpenRouterBaseURL, cfg.OpenRouterModel, cfg.OpenRouterAPIKey, cfg.OpenRouterTimeout)
 	suggestionService := suggestions.NewService(logger, suggestionClient, stateService, cfg.SuggestDebounce, cfg.SuggestRecentLines)
-	manager := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID, text string, inbox *state.Inbox) {
+	manager := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID string, chunk gateway.Chunk, inbox *state.Inbox) {
 		if inbox != nil {
 			inbox.CharacterName = cfg.CharacterName
 		}
-		if err := stateService.Ingest(sessionID, text, inbox); err != nil {
+		if err := stateService.IngestWithCatalog(sessionID, chunk.Text, inbox, chunk.Rules); err != nil {
 			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
 		}
 		if cfg.EnableSuggestions && cfg.OpenRouterAPIKey != "" {
-			suggestionService.IngestTerminal(sessionID, text)
+			suggestionService.IngestTerminal(sessionID, chunk.Text)
 		}
 	})
+	manager.Catalog = rules
 	manager.OnAction = stateService.NoteAction
 	r := &Router{
 		cfg:         cfg,

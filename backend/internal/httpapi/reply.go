@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
+	"github.com/athanasius/arda-web-gateway/backend/internal/reply"
 	"github.com/google/uuid"
 )
 
@@ -79,6 +80,29 @@ func (log replyLog) outcome(out gateway.Output, t *gateway.Ticket) string {
 	return ""
 }
 
+// refusedSpell finds a spell of an ordinary send that the game refused. Such a
+// send has no other report, and a refused recall must not pass for a trip.
+// Only an answer already assigned to its own line counts.
+func refusedSpell(out gateway.Output, r gateway.Receipt) string {
+	if !out.Status.Connected || out.Status.PrivateInput || out.Truncated || out.Status.SessionID != r.SessionID {
+		return ""
+	}
+	_, replies := replay(out, r.Cursor, nil)
+	refused := ""
+	for _, ticket := range r.Tickets {
+		if !dispatched(ticket) {
+			continue
+		}
+		switch outcome := replies.outcome(out, ticket); outcome {
+		case "recall_fizzled", "recall_blocked":
+			return outcome
+		case reply.SpellRefused:
+			refused = outcome
+		}
+	}
+	return refused
+}
+
 func (r *lateReply) check(out gateway.Output) (string, string, *wake) {
 	if !out.Status.Connected || out.Status.PrivateInput || out.Truncated || out.Latest != r.ticket {
 		return "unavailable", "", nil
@@ -88,7 +112,7 @@ func (r *lateReply) check(out gateway.Output) (string, string, *wake) {
 	stop.FightStarts, stop.MoveBlocked = true, true
 	stop.InWater, stop.Swimming, stop.Fled = true, true, true
 	b := batch{cursor: after, session: out.Status.SessionID, conditions: stop.conditions(),
-		hazards: stop.HazardInput, watchCompanion: stop.CompanionLost}
+		hazards: stop.pacedHazards(), watchCompanion: stop.CompanionLost}
 	woke, replies := b.check(out)
 	if woke != nil {
 		return "interrupted", "", woke
@@ -99,7 +123,14 @@ func (r *lateReply) check(out gateway.Output) (string, string, *wake) {
 	return "pending", "", nil
 }
 
+func publicVision(out gateway.Output) string {
+	if !out.Status.Connected || out.Status.PrivateInput {
+		return "unknown"
+	}
+	return out.Vision
+}
+
 func unavailableReply(out gateway.Output) readResult {
-	return readResult{sessionStatusPayload: toSessionStatusPayload(out.Status), Cursor: out.Cursor,
+	return readResult{Vision: publicVision(out), sessionStatusPayload: toSessionStatusPayload(out.Status), Cursor: out.Cursor,
 		RepeatCount: out.Status.RepeatCount, PrivateInput: out.Status.PrivateInput, Truncated: out.Truncated, Unread: out.Unread, ReplyStatus: "unavailable"}
 }

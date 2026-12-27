@@ -17,6 +17,19 @@ func landedEyeStrike(lower string) bool {
 
 func unseen(name string) bool { return strings.EqualFold(name, "Кто-то") }
 
+// Vision is the latest public assessment, independent of event retention.
+// A zero-value inbox has never observed the character's sight.
+func (q *Inbox) Vision() string {
+	if q.vision == "" {
+		return "unknown"
+	}
+	return q.vision
+}
+
+func (q *Inbox) impaired() bool {
+	return q.vision == "blinded" || q.vision == "maybe_blinded"
+}
+
 // finishVision looks for blindness that the game never announced. Three
 // signs must share one block of an uninterrupted public fight: a named
 // opponent before it, a strike in the eye and "Кто-то" right after it.
@@ -28,13 +41,23 @@ func (q *Inbox) finishVision(fight *Fight, broken bool) {
 		return
 	}
 	if !unseen(fight.Opponent) {
-		q.blind = false // A named opponent is visible again.
+		// An explicit injury in this very block outranks a potentially
+		// stale name. A later named opponent is fresh evidence.
+		if !q.explicitVision {
+			q.vision = "clear"
+		}
 		return
 	}
-	if before == "" || strike == "" || broken || q.blind {
+	if q.impaired() {
 		return
 	}
-	q.recordHazard("maybe_blinded", fmt.Sprintf("Возможна слепота: после строки «%s» противник стал «Кто-то».", strike))
+	if before == "" || strike == "" || broken {
+		if !q.explicitVision {
+			q.vision = "" // An unexplained Кто-то establishes neither state.
+		}
+		return
+	}
+	q.recordHazard("maybe_blinded", fmt.Sprintf("Возможна слепота: после строки «%s» противник стал «Кто-то».", strike), "")
 }
 
 // rememberOpponent runs after EndBlock, which forgets the name at every

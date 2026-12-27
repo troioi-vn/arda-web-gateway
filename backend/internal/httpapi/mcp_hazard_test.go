@@ -15,7 +15,7 @@ const (
 
 func TestWaitAndStopOnHazards(t *testing.T) {
 	for _, tc := range []struct{ kind, line string }{
-		{"in_water", waves}, {"swimming", swim}, {"fled", flee},
+		{"in_water", waves}, {"in_water", "Вы терЯете силы и идете ко дну!"}, {"swimming", swim}, {"fled", flee},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			a := newAgent(t)

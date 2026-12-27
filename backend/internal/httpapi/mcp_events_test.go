@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
 	"github.com/athanasius/arda-web-gateway/backend/internal/config"
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,13 +33,21 @@ func newAgent(t *testing.T) *agent {
 	return newAgentForCharacter(t, "")
 }
 
-func newAgentForCharacter(t *testing.T, name string) *agent {
+func newAgentForCharacter(t *testing.T, name string) *agent { return newAgentWithCatalog(t, name, nil) }
+
+func newAgentWithCatalog(t *testing.T, name string, rules *catalog.Store) *agent {
+	t.Helper()
+	return newPacedAgent(t, name, rules, 10*time.Millisecond)
+}
+
+// newPacedAgent sets the pause between two lines of the queue.
+func newPacedAgent(t *testing.T, name string, rules *catalog.Store, interval time.Duration) *agent {
 	t.Helper()
 	t.Parallel()
 	a := &agent{T: t, upstream: newFakeUpstream(t)}
 	t.Cleanup(a.upstream.Close)
-	cfg := config.Config{MUDHost: "127.0.0.1", MUDPort: a.upstream.Port(), QueueSendInterval: 10 * time.Millisecond, CharacterName: name}
-	server := httptest.NewServer(NewRouter(cfg, slog.New(slog.DiscardHandler)))
+	cfg := config.Config{MUDHost: "127.0.0.1", MUDPort: a.upstream.Port(), QueueSendInterval: interval, CharacterName: name}
+	server := httptest.NewServer(NewRouterWithCatalog(cfg, slog.New(slog.DiscardHandler), rules))
 	t.Cleanup(server.Close)
 	a.url = server.URL
 	var err error
@@ -162,6 +171,8 @@ func TestUntilWakesWaitingReader(t *testing.T) {
 		want  []string
 	}{
 		"hp below":     {args{"hp_below": 20}, prompt(20, 50, ""), prompt(19, 50, ""), []string{"hp_below"}},
+		"zone reset":   {args{"zone_reset": true}, "\nГость говорит '" + forestWarning + "'\n", forestWarning + "\n", []string{"zone_reset"}},
+		"quest ready":  {args{"quest_ready": true}, "\nВаше задание отменено.\n", readyLine + "\n", []string{"quest_ready"}},
 		"hp drops":     {args{"hp_drops": true}, prompt(32, 50, ""), prompt(31, 50, ""), []string{"hp_drops"}},
 		"rested":       {args{"hp_at_least": 100, "mv_at_least": 140}, prompt(99, 139, ""), prompt(99, 140, ""), []string{"mv_at_least"}},
 		"fight starts": {args{"fight_starts": true}, "\nВолчонок пришел с юга.\n" + prompt(31, 50, ""), prompt(31, 50, cub), []string{"fight_starts"}},

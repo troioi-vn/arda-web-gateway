@@ -49,6 +49,221 @@ origins, expire just the closed browser and verify local-only routes are absent.
 
 ## Shared MCP session
 
+### Climbing reminders and sight after connection
+
+- A shell can show stderr after writing it to a file. In `events | cut`
+  only stdout goes to the pipe. The CLI cannot tell a displayed capture
+  from an unattended log. Keep the first warning visible in the next
+  terminal or pipe. For interactive review use
+  `python3 arda.py events 2>&1 | cat` to include both streams in full.
+  The display marker is separate from the unread queue.
+- Keep room recognition separate from sight. The fallback title heuristic
+  can accept «Волк рычит.» before «Выходы: север.». A scan heading and
+  a direction do not establish which abilities the game allows while
+  blind. The [vision controls](backend/internal/state/vision_test.go)
+  cover these cases, stale rooms, partial output, darkness and speech.
+  A new session can stay `unknown` until there is independent evidence.
+
+### Weapon checks in 0.5.2
+
+- Record the time of the existing public `disarmed` alert and the last
+  public title known at that instant. Replace the immutable value on each
+  occurrence, including grouped alerts. Read it under the same lock as the
+  output cursor. MCP can return just this field before the first state
+  snapshot. Hide it during private input and disconnection. A character
+  exit or new session drops this evidence. The queue still owns all stop,
+  wake and acknowledgement decisions.
+- The persistent equipment map merges slots across observations. Combining
+  old and new entries could invent a complete pair of weapons. Instead,
+  recognize a public «На вас надето» header, contiguous equipment rows and
+  a supported prompt. Drop incomplete evidence across interruptions, private
+  input or an unsupported prompt. A new disarm invalidates any open list.
+- Require a primary weapon plus a second weapon or shield in either order.
+  A lone primary can suffice when a complete earlier list established a
+  single weapon. Never learn a smaller setup from the surviving blade during
+  a check. One direct «Вы взяли в руки …» can resolve one disarm. After
+  several unresolved reports, require a complete list. This establishes
+  visible equipment only. The original item's identity remains unknown.
+  [Parser controls](backend/internal/state/weapon_test.go) and
+  [MCP checks](backend/internal/httpapi/mcp_disarm_test.go) cover ordering,
+  chunk boundaries, victory, expiry of unread stops and reconnection.
+- From 0.5.3, invalidate the single-weapon assumption on a public left-hand
+  equip message. Otherwise a list showing only a sword, followed by equipping
+  a dagger on the left and losing it, lets the same sword wrongly resolve
+  the reminder. The disarm message gives no side. Two positive replies can
+  refer to the same slot. Keep the full-list requirement after repeated
+  disarms, even across acknowledgement, victory and recall.
+
+### Zone warnings and recent HP loss in 0.5.1
+
+- A public zone warning records the completing chunk's cursor and original
+  line alongside the inbox event. The same mechanism tracks `quest_ready`.
+  Both use the latest occurrence in this session after the cursor and
+  private boundary. Do not rescan old text against a new catalog or infer
+  anything from inbox membership. Acknowledgement and eviction leave these
+  observations intact. Reconnecting gives the next character fresh state.
+- The forest warning preceded observed creatures by 52 seconds in one
+  report. That interval cannot establish when the reset happened.
+- In a simulated sequence, a loss of 3 HP was followed 80 seconds later
+  by a loss of 1 HP and after another 58 seconds by a second loss of 1 HP.
+  At the unchanged reading 32 seconds later the total was 2 over two drops.
+  The first loss had aged out before the second. Nearby thirst messages
+  give no evidence of cause. A steady reading does not clear or renew
+  the warning. Keep the existing health and route protections.
+
+### Literal phrases in 0.5.0
+
+- [One catalog](backend/internal/catalog/phrases.txt) feeds recognition,
+  [generated tables](docs/phrases.md) and per-row tests. The shipped rules
+  are a minimum for a live edit. Keep source notes with the data.
+- [Local updates](docs/catalog.md) parse the full file, check collisions
+  with core game signals and publish one immutable set through
+  `atomic.Pointer`. Only the gateway's signal loop publishes. The socket
+  reader loads once per decoded chunk under the session lock. The newline
+  or closing prompt selects the rules for an unfinished line. No reload
+  enters the command queue or the event stream.
+- The bounded transcript retains the same pointer with its text. Replaying
+  earlier blocks under a newer table could change which command a prompt
+  answers. Eviction and disconnect release snapshots with the corresponding
+  history. The live inbox alone assigns occurrence IDs. A different effect
+  on the same text after an edit starts a new occurrence group.
+- Keep chat, private input, posture, vision, danger, reply assignment,
+  timing estimates, acknowledgement and route policy in Go. Test both the
+  rejected file and the still-working session. Run the [offline scenario](scripts/test_catalog.py)
+  with a split line and prompt, invalid reloads, rollback and no socket writes.
+- Next consider other effects and aliases where independent examples prove
+  that a literal mapping is sufficient. Wait suggestions need measured
+  evidence and stay advisory. Player profiles need separate local storage,
+  an explicit owner and privacy boundaries. Move one category at a time
+  only if it simplifies real edits and preserves existing behavior.
+
+### Weakness on the incoming line in 0.4.6
+
+- Classify the whole public line once. Require a caster, the explicit
+  target «вас» and the spell wording «своими чарами». A name on its own
+  or a quoted line cannot establish the effect.
+- [The effects list and the cast](backend/internal/state/effects.go) share
+  the same `Inbox.harmful` entry. The first observation supplies the text.
+  An acknowledgement removes the notification, while the entry survives
+  until a recovery line, reliable absence from a list or a session change.
+  A cast interrupting a list spoils evidence of absence.
+- Keep the notification independent of command matching. A hostile cast
+  directly after the old prompt can look like a reply. In that block,
+  require further evidence such as a room or an effects heading before
+  advancing a paced step. Preserve the original deadline and drop unsent
+  steps on timeout. The same cast makes an otherwise isolated climbing
+  loss ambiguous.
+
+### Climbing and delayed answers in 0.4.5
+
+- Keep the climb counter in the session inbox. A private boundary clears
+  health observations but must never recycle a display ID in the session.
+  One socket read can contain two identical measured losses in one second.
+  Neither the cursor nor the size and age of a loss can distinguish them.
+- In [danger.go](backend/internal/state/danger.go), zero means the CLI
+  must keep warning. Only an isolated fall can start a numbered series.
+  An ambiguous drop keeps the entire remaining total visible, including
+  after another isolated fall. Compact or unsupported prompts, flight
+  and ranged fire invalidate a previous ID. Acknowledgements and new
+  output without another loss never advance the counter.
+- A line about tangled branches can arrive before a scan. In simulation
+  the ordinary direct reply rule accepted even that line alone followed
+  by a prompt. Exclude a block containing only that exact message from
+  reply candidates. Leave actual scan output, pacing and deadlines alone.
+  No observed duration justifies a game timer or a retry.
+
+### Expiration and measured HP losses in 0.4.3
+
+- Match the complete stone skin line in the same [expiration table](backend/internal/state/hazard.go)
+  as armour and buoyancy. The closing newline supplies its cursor. Key the
+  latest event by kind and spell so that simultaneous expirations survive
+  inbox overflow independently. Keep the legacy armour field intact.
+- Keep [health observations](backend/internal/state/danger.go) separate from
+  command matching. A failed climb still answers a movement command even
+  when a projectile in the same block makes the loss ambiguous. Attach
+  `climb_fall` only for one explicit fall between two public, noncombat
+  prompts at most 30 seconds apart with unchanged maximum HP. Allow the
+  usual skill practice and the pain line after a fall. Suppress context
+  for other text, room descriptions and compact or unsupported prompts.
+- Keep the total loss and the last drop separate. Replace the context
+  on every drop. A later stable or recovering sample changes the report
+  without extending the original one-minute warning. A repeated read,
+  cursor change or acknowledgement provides no new HP measurement.
+
+### Sight and response ownership in 0.4.2
+
+- The live [vision assessment](backend/internal/state/vision.go) is independent
+  of alert IDs. Take its value under the session lock at observation, or at
+  admission for a zero-wait send. Clearing the inbox, evicting old events,
+  ending combat and replaying history have no effect on that value. Reset it
+  at hidden input, death and session boundaries. Preserve the order of a
+  cure and an eye strike within one prompt block.
+- A room delayed past a northward step's timeout can contain a prompt showing
+  recovered HP. The [offline controls](backend/internal/httpapi/mcp_feedback_test.go)
+  reproduce `earlier_step` with an additional empty tick. A separate direct
+  reply can close the second command. HP, a new location and two cursor
+  increments cannot tell these cases apart. Keep FIFO and the reply guards.
+- Include `WatchLootFull` in every paced batch at admission and dispatch.
+  A new refusal drops dependent actions even when another reader acknowledges
+  immediately. Old refusals never veto a fresh request. The refusal names
+  the item and omits the source, so retain it for review. Never infer bag
+  ownership from an ordinal or silently acknowledge an alert.
+
+### New observations in 0.4.1
+
+- The live inbox keeps the last [availability notice](backend/internal/state/quest.go)
+  by value, using the output cursor of its closing newline. The manager takes
+  that value and the read window under the same lock. Compare it with both
+  the requested cursor and the last private boundary. A cursorless wait starts
+  with the current cursor. The single optional `until.quest_ready` boolean is
+  checked separately before comparing the original MCP schema fingerprints.
+- [Listed vulnerabilities](backend/internal/state/effects.go) require hours,
+  rounds, a named source and an explicit harmful description. The fixture
+  combines the reported words with the existing numeric table layout.
+  Keep at most 32 source and damage pairs per session. Beyond that limit
+  prefer repeated warnings. A short list that still names the source,
+  a private fragment or an interrupted list cannot prove it went away.
+- A script may explicitly group identical swim reminders on its own stderr
+  for up to 30 seconds. The display marker has no effect on the gateway,
+  the inbox, the JSON summary or combat warnings. A filter can hide output,
+  so default invocations continue to print each low estimate.
+
+### Compatibility boundaries in 0.4.0
+
+- [Line observations](backend/internal/state/line.go) supply the inbox and the
+  room parser with the same hazard and zone evidence. At a [complete prompt](backend/internal/state/prompt_observation.go),
+  capture combat and partial-room facts before either consumer changes state.
+  Only the public live parser updates the inbox. Replaying a transcript produces
+  matching evidence without allocating new alert IDs.
+- [Room freshness](backend/internal/state/freshness.go) uses the observation
+  clock. A minute limits corrections to counts after a confirmed kill or
+  departure. Time alone never erases the last observed room. A warning
+  about a zone reset leaves the reset itself unconfirmed.
+- [Hazard policy](backend/internal/state/hazard_policy.go) controls admission,
+  cursorless reads, overflow, room effects and move reporting. Map the typed MCP
+  options once per request. Copy the selection into each step. The writer
+  compares observation cursors under the manager lock, even if another reader
+  has acknowledged the occurrence. This closes a race for `fled` and
+  `sight_restored`. Both remain new-only conditions.
+- [Reply matching](backend/internal/reply/match.go) first bounds outstanding
+  actions by retained history, then aligns specific evidence, checks exact
+  confirmations and tests compatibility. An older plausible owner gets first
+  claim. Never bypass it just because the later command would fit. A bare
+  combat prompt leaves the initiator unknown. Keep this separate from
+  timeouts, wake conditions and whether an unsent step can be withdrawn.
+- A direct standalone breath failure can leave the first recall pending and
+  incorrectly consume the next room. [Two-cast tests](backend/internal/httpapi/breath_test.go)
+  cover the recorded short ending, the full wording, a split read, unrelated
+  text and a late room. A matching failure stops the first route. Only an
+  independently requested second cast can own the next room.
+- To compare SDK versions, capture `tools/list` on both loopback simulators and
+  compare the serialized tools. The Go fixture replaces random IDs and clock
+  readings while retaining cursors and occurrence numbers. To regenerate on
+  the reference checkout, run `ARDA_RECORD_CONTRACT=1 go test ./internal/httpapi -run '^TestMCPContract$' -count=1`
+  from `backend`. Never record a live session.
+
+### Session rules
+
 - The bundled Streamable HTTP handler shares the browser's manager. No autonomous
   loop, trigger file or execution of model-generated commands. Use the player's
   current session ID for mutations. Block agent commands during detected private input.
@@ -217,6 +432,17 @@ origins, expire just the closed browser and verify local-only routes are absent.
   own answer. Match a trail to `выследить` only, so a late one can't release a
   move. An unanswered move keeps the room stale even after a fresh description,
   since neighbouring rooms often share a title.
+- A trail can lead through a hidden or closed way. Report it, but never derive an
+  exit or a move from it.
+- `скан` can describe a side in the words of a departure. Position alone can't
+  tell them apart, because somebody may leave right after a side is named. Accept
+  only whole lines seen in play, directly below a well-formed side. They are in
+  scan.go, since the live catalog must never be able to hide a departure. The
+  line is not the title of the next room, so never use it as a location.
+- A thing in a room can be described in the words of a departure too. Every look
+  then makes the room stale and no script may move. Accept whole lines seen in
+  play, only while the list below the exits is read (`roomFixtures` in room.go).
+  An empty line ends that list, since somebody may leave right after it.
 - After a forced move, drop the exits instead of only marking the room stale.
   Clients act on exits without checking `stale`.
 - Hours in the table of effects follow the hour in the prompt to within one.
@@ -237,6 +463,16 @@ origins, expire just the closed browser and verify local-only routes are absent.
   the same lock as the start cursor. Use the lower of the optional preflight
   acknowledgement and current acknowledgement so a concurrent ack cannot
   authorize a request already in progress. Flight stays edge-triggered.
+- Waves and sinking share `in_water`. Emit once per complete public line.
+  A new occurrence replaces the latest water observation, even if the
+  prompt has yet to arrive. Movement and HP come only from prompts.
+  Preserve the ordinary single-command emergency path without an ack.
+- A zero-step HP stop records the public low sample at admission. Use
+  `wake` for this one threshold and preserve every reason in `batch`.
+  A later reading cannot explain a refusal that predates it.
+- The table alone starts a `закаменеть` timer. Its ending stays a `notice`
+  because a new or changed built-in rule would reject catalogs already in use.
+  `подводное дыхание` works the same way. Its ending is a catalog row, not a required default.
 - After admission compare water cursors, independent of ack. Check again
   under the session lock at the writer handoff. A queue pop can race a
   withdrawal, so the writer can veto the step even after a pop. A line
@@ -254,19 +490,31 @@ origins, expire just the closed browser and verify local-only routes are absent.
   from a list and never infer water safety. A paced `смотреть` needs a
   direct named room and exits. Under blindness this can be inconclusive.
 - Bare `где` can start with a blank line. Recognize its exact first
-  nonempty bilingual heading and a list row before a complete prompt.
-  The name column spans 37 decoded characters including padding. Count
-  runes because Cyrillic characters use multiple UTF-8 bytes. Keep only the
-  confirmation type, never the roster. A later direct response to another
+  nonempty Russian heading with or without the English translation and
+  a list row before a complete prompt. The name column spans 37 decoded
+  characters including padding. Count runes because Cyrillic characters
+  use multiple UTF-8 bytes. Clone only the Russian name for the optional
+  observation so a substring cannot retain the roster. Record UTC time
+  on the first completed public block after a clean bare query. Clear
+  the observation at possible movement or a private boundary. A later direct response to another
   command cannot close this list. An earlier pending `где` owns the first
   complete list. Queries with arguments use ordinary reply matching.
 - For a timed-out paced batch, follow only the last line handed to the writer.
   Record its one-based index and split earlier steps from its queue and
   answer durations. A withdrawn step cannot replace a sent ticket. A matched
   recall can describe a room, an anti-magic refusal or a casting failure.
+  A standalone «Вы уже на месте.» supplies no room. A direct isolated
+  «Ваши глаза ничего не видят!» closes the recall as inconclusive so an
+  outstanding ticket cannot consume the next spell's explicit answer.
+  Both stop dependent steps. Capture room freshness before the writer
+  invalidates it. Preserve earlier uncertainty across later refusals and transcript
+  eviction until a new title and exits establish a location.
   The three known standalone failures also occur for other spells. Keep
   older casts eligible for FIFO matching and stop a failed recall before
   sending dependent steps. Never promote generic failure text to evidence.
+- «В этом месте магия не работает.» refuses any spell, so treat it as a spell
+  failure with a flag (`NoMagic`), not as a recall failure, which other spells
+  never accept. Only the recall reports it as `recall_blocked`.
 - Publish one immutable token, ticket and stop policy. Compare the ticket by identity under the
   transcript lock. Two sends can share a cursor. Wake readers on dispatch
   even if no text arrives, and invalidate the reference on private input
@@ -326,6 +574,80 @@ origins, expire just the closed browser and verify local-only routes are absent.
   take priority. A late arrival never replays dropped steps.
   A confirmed push in one block clears the previous arrival. Wait for
   another confirmed arrival before warning again.
+- Repeat a current danger on every result instead of relying on one unread
+  event. Compare neighbouring public prompts and leave out the prompt that ends
+  a fight. Give each fact an age, and clear it on recovery, death or private
+  input. Never derive melee from a projectile or a loss of HP.
+- The game flushes output once per pulse, so an ambient line can precede an
+  answer in one block. Accept only known ambient lines, then a room title or a
+  corpse list as the very next line, and only for a command that asks for it.
+  Keep departures out, because a follower is moved right after one.
+- A dark description looks the same here and through an exit, and old logs
+  show exits after both. Commands cannot bind it, since answers come late.
+  Name the evidence in `cause` and keep both the alert and the cleared room.
+- A plain look into darkness is answered, not lost. Left open, its ticket claims
+  the next answer. Accept the line only where a room title would count, and
+  only for `смотреть`: elsewhere it can describe an adjacent place. An ordinary
+  send has no pacing, so a line can leave before the answer, never after it: the
+  reader decides under `Manager.mu`, the lock that also guards the writer's last
+  check. A waiter only reports the verdict. A second verdict of its own could
+  disagree, and may come late or never. Ask for a room or darkness here, since an
+  ambient line with a prompt passes for an ordinary answer. Nothing is dropped
+  in a fight.
+- Riding is separate from position, because callers treat only `standing` as
+  free to move. A pointer keeps an observed false apart from no evidence.
+  Doubt clears a true value and never invents a false one.
+- A stun is evidence beside position, never a gate. Emergency commands must
+  leave at once, so a refused step is named and the batch goes on. It is no
+  unread event, because scripts stop on events they do not know. The wait for
+  its end is an edge, or a loop would spin on the last recovery. Accept the
+  refusal as the answer to a recall. An open recall claims later answers.
+- A refused spell is an answer, not a stun. Dizziness and the heat of battle
+  stop spells alone, so they set no position, no `stunned` and no event. Without
+  the exact line an open recall claims the next answer and turns a refusal into
+  a doubtful trip. Doubt about the place is counted apart from stale contents:
+  a fight that ended says nothing about where we are. A refused recall takes
+  back only the doubt it added. A named refusal may pass over commands that can
+  never be a cast, since the game answers in order. An unknown command keeps its
+  place, because it can be a shortened cast.
+- «Это лишено смысла.» answers many commands, so the catalog cannot hold it: a
+  row has no context. Settle a waiting dig only when the ordinary reply matching
+  gives it that answer. An older line without an answer keeps the words, and the
+  dig falls back to `not_started`.
+- A guard at a clan entrance shows his room, pushes the character out and shows
+  the old room, all before one prompt. Treat the push as `forced_move`, or a
+  route walks on from a room we have left. Two pushes with no room shown between
+  them are two moves, unlike the two lines of a summons.
+- The wind in a well moves the character through several rooms before one prompt,
+  and the rooms share a title. Match its lines exactly (`carriedAway` in
+  hazard.go): the vision printed in every such room describes the same fall.
+- Ten seconds without an answer means the answer went unrecognised only if the
+  game has prompted since. A silent game still owes it. Count one line off per
+  prompt, a tick included, and keep the rest in place for a minute, or a late
+  room confirms the next command. A block that began before the new line left was
+  already counted.
+- `Вы съели …` can only end `есть`, so it passes over help and looks. Anything else
+  before it, an unknown command included, may be another meal and stays.
+- A client that reads "fighting" and then sends leaves a gap for the kill. Check
+  at the writer, under the lock that feeds the parser, and only when the caller
+  asks: the line that starts a fight must pass in a calm room. Text after the last
+  prompt may already hold the kill, so treat it as doubt and stop. The time until
+  the game reads the line cannot be closed from here.
+- A help page that never names its topic stays unproven, so its request waits for
+  ten seconds and an ordinary request can take the next direct line. A line that
+  names one fighting style can only answer that command, so let it pass over
+  requests that cannot print it. Do not loosen the page test instead, and leave
+  unknown commands in their place.
+- A public reward names no payee. Decide from the lines before it, within one
+  prompt block, and use them for one reward only. Hide the event only on full
+  proof that it is somebody else's. Mark a doubtful one in its text and keep the
+  kind: scripts accept a fixed list of kinds and stop on a new one.
+- A trail has the grammar of a departure. List its directions in full, since one
+  that is missing makes a fresh room stale. A trail changes nothing in the room
+  and clears nothing.
+- The tools never change while the process runs, so do not advertise
+  `listChanged`. Clients answer it with a stream that outlives the game
+  session and holds `http.Server.Shutdown` until its deadline.
 - Position, fight and room live in memory. They describe this moment, so storing
   them would only risk showing old ones. The SQLite schema is unchanged.
 

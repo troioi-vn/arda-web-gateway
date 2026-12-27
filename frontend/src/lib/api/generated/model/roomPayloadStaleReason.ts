@@ -8,7 +8,7 @@
  */
 
 /**
- * Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. After forced_move the exits and contents are empty, because the character fell into an unseen place.
+ * Evidence for stale. A movement_command or attack_command records intent only. Ticks and elapsed time do not invalidate the room. A new description clears the reason. After forced_move the exits and contents are empty, because the character fell or was summoned to an unseen place. After passage_dug the listed exits predate the new passage.
  */
 export type RoomPayloadStaleReason = typeof RoomPayloadStaleReason[keyof typeof RoomPayloadStaleReason];
 
@@ -27,6 +27,7 @@ export const RoomPayloadStaleReason = {
   fled: 'fled',
   swimming: 'swimming',
   forced_move: 'forced_move',
+  passage_dug: 'passage_dug',
   target_gone: 'target_gone',
   quest_changed: 'quest_changed',
   unsupported_prompt: 'unsupported_prompt',

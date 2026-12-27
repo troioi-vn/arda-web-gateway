@@ -138,7 +138,7 @@ func (q *Inbox) finishCombat(fight *Fight, calm, roomShown bool) {
 
 func (q *Inbox) wonFight(calm bool) bool {
 	c := &q.combat
-	if !calm || q.blind || c.unseen || c.hitAfterKill || len(c.hits) > 0 || len(c.alive) == 0 {
+	if !calm || q.impaired() || c.unseen || c.hitAfterKill || len(c.hits) > 0 || len(c.alive) == 0 {
 		return false
 	}
 	for _, seen := range c.alive {

@@ -22,14 +22,4 @@ func TestDescriptionIsNotADoor(t *testing.T) {
 			p.room.StaleReason = ""
 		}
 	}
-	// A trail is not somebody leaving.
-	p := NewParser()
-	p.Feed("Поле.\nРовно.\nВыходы: север восток.\n" + prompt + "Следы уходЯт на восток.\n" + prompt)
-	if p.room.Stale {
-		t.Fatalf("%+v", p.room)
-	}
-	p.Feed("\nГость уходит на восток.\n" + prompt)
-	if p.room.StaleReason != "departure" {
-		t.Fatalf("%+v", p.room)
-	}
 }

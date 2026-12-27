@@ -32,9 +32,9 @@ func repeatPipe(t *testing.T, local bool) (*Manager, net.Conn, *repeatLog) {
 	if err := game.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	var ingest func(string, string, *state.Inbox)
+	var ingest func(string, Chunk, *state.Inbox)
 	if local {
-		ingest = func(_ string, _ string, inbox *state.Inbox) {
+		ingest = func(_ string, _ Chunk, inbox *state.Inbox) {
 			if inbox != nil {
 				inbox.HasPrompt = true
 			}

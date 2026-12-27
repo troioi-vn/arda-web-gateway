@@ -13,6 +13,7 @@ import (
 const (
 	PositionUnknown     = "unknown"
 	PositionStanding    = "standing"
+	PositionSitting     = "sitting"
 	PositionResting     = "resting"
 	PositionSleeping    = "sleeping"
 	PositionFighting    = "fighting"
@@ -51,6 +52,13 @@ type Room struct {
 	// A confirmed kill changes the snapshot but leaves the other counts
 	// usable briefly. Any uncertainty closes this window until a new look.
 	adjustUntil time.Time
+
+	// ended means that an empty line has closed the list below the exits.
+	ended bool
+
+	// moves counts reasons to doubt that we are still here. The other stale
+	// reasons only date the contents. A refused recall takes its own back.
+	moves int
 }
 
 const maxRoomChanges = 10
@@ -78,11 +86,11 @@ var (
 	haloLine      = regexp.MustCompile(`(?i)^[\p{L}-]+(?: [\p{L}-]+){0,4} окружен[ао]? светящимся ореолом[.!]?$`)
 	remainsLine   = regexp.MustCompile(`(?i)^(?:лужица крови вытекла из чьего-то трупа|(?:отрубленная|отрезанная) (?:нога|рука|голова) [\p{L}-]+(?: [\p{L}-]+){0,4} валяется здесь|труп [\p{L}-]+(?: [\p{L}-]+){0,4} лежит (?:здесь|тут))[.!]?$`)
 	scoreLine     = regexp.MustCompile(`^сложение\s*:`)
-	scorePosition = regexp.MustCompile(`(?i)^сложение\s*:.*\)\s+вы (стоите|отдыхаете|спите|оглушены)(?:\s|$)`)
+	scorePosition = regexp.MustCompile(`(?i)^сложение\s*:.*\)\s+вы (стоите|сидите|отдыхаете|спите|оглушены)(?:\s|$)`)
 )
 
 var scorePositions = map[string]string{
-	"стоите": PositionStanding, "отдыхаете": PositionResting, "спите": PositionSleeping, "оглушены": PositionUnconscious,
+	"стоите": PositionStanding, "сидите": PositionSitting, "отдыхаете": PositionResting, "спите": PositionSleeping, "оглушены": PositionUnconscious,
 }
 
 // The start of each line is enough. Punctuation varies between captures.
@@ -156,18 +164,17 @@ func (r *Room) add(line string, st style, allowTarget bool) {
 
 const forcedMove = "forced_move"
 
-// A command can make the room unreliable before an answer arrives.
-// Keep the short adjustment window for a confirmed kill only.
-func (r *Room) markStale(reason string) {
-	if r.StaleReason == forcedMove {
-		return // Nothing that follows makes the old room any more current.
-	}
-	r.Stale, r.StaleReason = true, reason
+// roomFixtures lists things in a room that are described in the words of a
+// departure. Only lines seen in play count, whole and unchanged, and only in the
+// list below the exits. Like scanViews, they stay out of the live catalog.
+var roomFixtures = []string{
+	"большая труба выходит из пола и уходит в потолок.",
 }
 
-func (r *Room) invalidate(reason string) {
-	r.markStale(reason)
-	r.adjustUntil = time.Time{}
+// fixture reports whether the line belongs to the description being read.
+// The same words anywhere else keep their usual meaning.
+func (r *Room) fixture(lower string) bool {
+	return r != nil && r.Partial && !r.ended && r.Title != "" && r.StaleReason != forcedMove && slices.Contains(roomFixtures, lower)
 }
 
 func changeReason(line string) string {
@@ -177,17 +184,6 @@ func changeReason(line string) string {
 		}
 	}
 	return ""
-}
-
-func (r *Room) change(line, reason string) {
-	if r.StaleReason == "movement_command" {
-		reason = r.StaleReason // The doubt about our own place outweighs a passer-by.
-	}
-	r.invalidate(reason)
-	r.Changes = append(r.Changes, line)
-	if extra := len(r.Changes) - maxRoomChanges; extra > 0 {
-		r.Changes = r.Changes[extra:]
-	}
 }
 
 // clone gives readers their own slices, since the parser keeps editing.
@@ -201,245 +197,6 @@ func (r *Room) clone() *Room {
 		c.ClearQuestTargets()
 	}
 	return &c
-}
-
-// The unqualified где reply can start on a new line. Keep only a
-// discriminator, never names, room names or the list itself.
-var (
-	zoneHeading = regexp.MustCompile(`^В зоне [А-ЯЁ][А-ЯЁа-яё -]{0,79} \([A-Za-z][A-Za-z -]{0,79}\) сейчас находятся:$`)
-	zoneEntry   = regexp.MustCompile(`^([А-ЯЁ][а-яё-]{1,35} +)[А-ЯЁ][А-ЯЁа-яё .,()-]{0,99}$`)
-)
-
-func isZoneEntry(line string) bool {
-	// The server pads the name to 37 characters before CP1251 decoding.
-	m := zoneEntry.FindStringSubmatch(line)
-	return m != nil && utf8.RuneCountInString(m[1]) == 37
-}
-
-// scanLine updates the room and position from one complete line.
-func (p *Parser) scanLine(raw styled, delta *Delta) {
-	line := strings.TrimSpace(raw.text)
-	allowTarget := !p.skipAlert
-	public := p.inbox != nil && !p.skipAlert
-	if public {
-		p.inbox.record(line, p.room)
-	}
-	lower := strings.ToLower(line)
-	p.block.help.line(line, lower, p.skipAlert)
-	p.skipAlert = false
-	afterBlank := p.afterBlank
-	p.afterBlank = line == ""
-	if line == "" {
-		return
-	}
-	b := &p.block
-	if action := searchStarts[lower]; action != "" {
-		p.searching, b.searchBegan = action, true
-	} else if result := searchResult(p.searching, lower); result != "" {
-		// An interruption opens the answer to the command that caused it.
-		p.searching, b.searchEnded = "", !b.searchBegan && result != "interrupted"
-	}
-	if climbPractice.MatchString(lower) {
-		b.practised = true
-	} else if climbFall.MatchString(lower) {
-		b.fell = line
-	}
-	if b.helpLine(lower) {
-		b.seenLine = true
-		return
-	}
-	if !b.seenLine && zoneHeading.MatchString(line) {
-		b.seenLine, b.zoneHeader = true, true
-		return
-	}
-	if b.zoneHeader && isZoneEntry(line) {
-		if b.confirmation != ZoneList {
-			b.confirm(ZoneList)
-		}
-		return
-	}
-	// These short replies must stand alone. A quoted or conflicting
-	// second line cannot vouch for a pending spell or effects request.
-	if b.noEffects || b.spellFailure != "" {
-		b.confirmation = Conflicting
-	}
-	if !b.seenLine {
-		b.seenLine, b.trail = true, trailReply(lower)
-		switch lower {
-		case effectsHeading:
-			b.effects = true
-		case noEffectsLine:
-			b.effects, b.noEffects = true, true
-		case "на середине фразы волшебная сила покинула вас.", "вы не смогли сконцентрироваться.",
-			"что-то отвлекло вас, и заклинание не удалось.",
-			"что-то отвлекло вас и заклинание не удалось.", // Older logs.
-			"камешек закатился в вашу обувь и помешал сосредоточиться.":
-			if b.newlines == 0 {
-				b.spellFailure = line
-			}
-		case "не удалось.":
-			b.refused = b.newlines == 0
-		default:
-			b.lashHit = b.newlines == 0 && ownLash(lower)
-		}
-	}
-	if tellPrefix.MatchString(lower) || socialLine.MatchString(lower) {
-		// Even a bold white whisper must not become a persisted room title.
-		return
-	}
-	if kind := lineKind(lower); kind != "" {
-		delta.Events = append(delta.Events, Event{Kind: kind, Line: line})
-		if kind == Dead {
-			// The character wakes elsewhere, in a position the text doesn't give.
-			p.position, p.room, p.death = "", nil, deathEvidence{}
-			if public {
-				p.inbox.ResetRooms()
-				p.inbox.ForgetSpells()
-				p.inbox.combat = combat{}
-			}
-		}
-		if kind == TargetGone && p.room != nil && (p.block.attackTarget != "" || p.room.hasQuestTarget()) {
-			p.room.invalidate("target_gone")
-		}
-		if kind == NoFight {
-			// A delayed skill reply can precede the next plain room title.
-			return
-		}
-	}
-	if spellStarts[lower] != "" || weatherLines[lower] || trailReply(lower) != "" {
-		return // Neither an occupant nor somebody leaving.
-	}
-	switch hazardKind(lower) {
-	case "in_water", "effect_expired", "blinded", "sight_restored", "disarmed", "storage_full", "flee_impossible":
-		return // A warning between exits and the prompt is not an occupant.
-	case "forced_move":
-		// We fell somewhere without a title or exits. The old exits are gone,
-		// and so is the old location. Only the next description restores them.
-		p.roomTitle, p.publicTitle = "", false
-		delta.Location, delta.clearLocation = "", true
-		if p.room != nil {
-			p.room.invalidate(forcedMove)
-			p.room.Exits, p.room.Contents = []Exit{}, []RoomLine{}
-		}
-		return
-	case "swimming":
-		p.roomTitle, p.publicTitle = "", false
-		if p.room != nil {
-			p.room.invalidate("swimming")
-		}
-		return
-	}
-	if p.scanDeath(line) {
-		return
-	}
-	for _, known := range positionLines {
-		if strings.HasPrefix(lower, known.prefix) {
-			p.position = known.position
-		}
-	}
-	if scoreLine.MatchString(lower) {
-		p.block.score = true
-	}
-	switch lower {
-	case "тяжело вздохнув, вы встаете.", "тяжело вздохнув, вы встаёте.":
-		p.block.stood = true
-	case "вы отказались от задания!":
-		p.block.confirm(QuestCancelled)
-	case "успешно сохранен.", "успешно сохранён.":
-		p.block.confirm(Saved)
-	case "ничего не произошло. видимо, в этом странном месте подобная магия не действует.":
-		if p.block.confirmation != NoConfirmation {
-			p.block.confirmation = Conflicting
-		}
-		p.block.recallFailure = line
-	}
-	if m := scorePosition.FindStringSubmatch(lower); m != nil {
-		p.position = scorePositions[m[1]]
-	}
-
-	if p.room != nil && questReplaced.MatchString(lower) && p.room.hasQuestTarget() {
-		p.room.invalidate("quest_changed")
-	}
-	st, uniform := raw.dominant()
-	change := changeReason(line)
-	// "(Серая Аура)Ель закрывает проход своими ветвями." stands in the room
-	// and closes no door. Nobody who acts is shown with an aura.
-	if change == "open_close" && (occupantTags.FindString(line) != "" || p.room != nil && p.room.Partial && barrierLine.MatchString(lower)) {
-		change = ""
-	}
-	switch {
-	case strings.HasPrefix(lower, "выходы:"), strings.HasPrefix(lower, "exits:"):
-		if public {
-			if p.publicTitle {
-				p.inbox.observeRoom(p.roomTitle)
-			} else {
-				p.inbox.ResetRooms()
-			}
-		}
-		// Never combine old location and new exits. An orphan exits line
-		// alone at the start of a session cannot establish a location.
-		if p.roomTitle == "" && p.room != nil && p.room.Title != "" {
-			delta.clearLocation = true
-		}
-		delta.Location = p.roomTitle
-		p.death = deathEvidence{}
-		p.block.attackTarget = ""
-		now := time.Now()
-		p.room = &Room{Title: p.roomTitle, Exits: parseExits(line), Contents: []RoomLine{},
-			SeenAt: now.UTC().Format(time.RFC3339Nano), Partial: true, adjustUntil: now.Add(time.Minute)}
-		p.roomTitle, p.publicTitle = "", false
-	case strings.HasPrefix(lower, "нажмите [") || strings.HasPrefix(line, "*:"):
-		p.roomTitle, p.publicTitle = "", false
-	case strings.TrimRight(lower, ".!") == "темно хоть глаз выколи":
-		// The game gives no title or exits in darkness. Forget the old
-		// description and the persistent fallback in the same update.
-		p.room, p.roomTitle, p.publicTitle, p.death = nil, "", false, deathEvidence{}
-		delta.Location, delta.clearLocation = "", true
-		if public {
-			p.inbox.ResetRooms()
-		}
-	case resetZones[strings.TrimRight(lower, ".!")] != "":
-		if p.room != nil {
-			p.room.invalidate("zone_reset_warning")
-		}
-	case strings.HasPrefix(lower, "вы убегаете из битвы"), strings.HasPrefix(lower, "вы убежали из битвы"):
-		// The next room starts here, so nothing above can be its title.
-		p.roomTitle, p.publicTitle = "", false
-		p.position = PositionStanding
-		if p.room != nil {
-			p.room.invalidate("fled")
-		}
-	case change != "":
-		if p.room != nil {
-			// A departure is the last adjustment we can make from a
-			// fresh look. In combat we cannot tell which creature left.
-			if !p.room.Stale && !p.room.Partial && p.room.Title != "" &&
-				p.fight == nil && p.death.name == "" && time.Now().Before(p.room.adjustUntil) {
-				if name, _, ok := strings.Cut(lower, " уходит "); ok && name != "кто-то" {
-					p.room.removeOne(name)
-				}
-			}
-			p.room.change(line, change)
-		}
-	default:
-		// A second room can follow the first without an intervening prompt.
-		// Keep ordinary contents until new exits actually confirm the title.
-		partial := p.room != nil && p.room.Partial && p.room.StaleReason != forcedMove
-		if partial {
-			// A long stack of coloured markers can outweigh the occupant.
-			// Classify the body independently, retaining the whole line.
-			if tags := occupantTags.FindString(line); strings.Contains(tags, "[ЦЕЛЬ]") {
-				start := strings.Index(raw.text, line) + len(tags)
-				st, _ = raw.slice(start, len(raw.text)).dominant()
-			}
-			p.room.add(line, st, allowTarget)
-		}
-		if uniform && st == titleStyle {
-			p.roomTitle, p.publicTitle = line, public
-		} else if (!partial || afterBlank) && p.roomTitle == "" && isLikelyLocation(line) {
-			p.roomTitle, p.publicTitle = line, public
-		}
-	}
 }
 
 // Remember a title across reads, but only publish it once exits confirm a room.
@@ -462,4 +219,89 @@ func isLikelyLocation(line string) bool {
 	}
 	return !strings.HasPrefix(line, "Вы ") && !strings.HasPrefix(line, "Вас ") &&
 		!strings.HasPrefix(line, "Ваш") && !strings.Contains(line, " говорит ")
+}
+
+// applyRoom is called only for lines that may describe or change a room.
+func (p *Parser) applyRoom(f lineFacts, raw styled, delta *Delta, public, allowTarget, afterBlank bool) {
+	line, lower := f.text, f.lower
+	if p.room != nil && questReplaced.MatchString(lower) && p.room.hasQuestTarget() {
+		p.room.invalidate("quest_changed")
+	}
+	st, uniform := raw.dominant()
+	change := changeReason(line)
+	// "(Серая Аура)Ель закрывает проход своими ветвями." stands in the room
+	// and closes no door. Nobody who acts is shown with an aura.
+	if change == "open_close" && (occupantTags.FindString(line) != "" || p.room != nil && p.room.Partial && barrierLine.MatchString(lower)) {
+		change = ""
+	}
+	if change == "departure" && allowTarget && p.room.fixture(lower) {
+		change = "" // An ordinary line of the list. It clears no earlier doubt.
+	}
+	switch {
+	case strings.HasPrefix(lower, "выходы:"), strings.HasPrefix(lower, "exits:"):
+		if public {
+			if p.publicTitle {
+				p.inbox.observeRoom(p.roomTitle)
+			} else {
+				p.inbox.ResetRooms()
+			}
+		}
+		// Never combine old location and new exits. An orphan exits line
+		// alone at the start of a session cannot establish a location.
+		if p.roomTitle == "" && p.room != nil && p.room.Title != "" {
+			delta.clearLocation = true
+		}
+		delta.Location = p.roomTitle
+		p.block.glued = p.block.glued || p.block.first != "" && p.block.first == p.roomTitle
+		p.death = deathEvidence{}
+		p.block.attackTarget = ""
+		now := p.now()
+		p.room = &Room{Title: p.roomTitle, Exits: parseExits(line), Contents: []RoomLine{},
+			SeenAt: now.UTC().Format(time.RFC3339Nano), Partial: true, adjustUntil: now.Add(adjustmentWindow)}
+		p.roomTitle, p.publicTitle = "", false
+	case strings.HasPrefix(lower, "нажмите [") || strings.HasPrefix(line, "*:"):
+		p.roomTitle, p.publicTitle = "", false
+	case isDark(lower):
+		// The game gives no title or exits in darkness. Forget the old
+		// description and the persistent fallback in the same update.
+		p.room, p.roomTitle, p.publicTitle, p.death = nil, "", false, deathEvidence{}
+		delta.Location, delta.clearLocation = "", true
+		if public {
+			p.inbox.ResetRooms()
+		}
+	case f.zone != "":
+		if p.room != nil {
+			p.room.invalidate("zone_reset_warning")
+		}
+	case strings.HasPrefix(lower, "вы убегаете из битвы"), strings.HasPrefix(lower, "вы убежали из битвы"):
+		// The next room starts here, so nothing above can be its title.
+		p.roomTitle, p.publicTitle = "", false
+		p.position = PositionStanding
+		if p.room != nil {
+			p.room.invalidate("fled")
+		}
+	case change != "":
+		if p.room != nil {
+			p.room.observeChange(line, lower, change, p.fight == nil && p.death.name == "", p.now())
+		}
+	default:
+		// A second room can follow the first without an intervening prompt.
+		// Keep ordinary contents until new exits actually confirm the title.
+		partial := p.room != nil && p.room.Partial && p.room.StaleReason != forcedMove
+		if partial {
+			// A long stack of coloured markers can outweigh the occupant.
+			// Classify the body independently, retaining the whole line.
+			if tags := occupantTags.FindString(line); strings.Contains(tags, "[ЦЕЛЬ]") {
+				start := strings.Index(raw.text, line) + len(tags)
+				st, _ = raw.slice(start, len(raw.text)).dominant()
+			}
+			p.room.add(line, st, allowTarget)
+		}
+		title := roomCounter.ReplaceAllString(line, "")
+		if uniform && st == titleStyle {
+			p.roomTitle, p.publicTitle = title, public
+		} else if (!partial || afterBlank) && p.roomTitle == "" && isLikelyLocation(title) {
+			p.roomTitle, p.publicTitle = title, public
+		}
+	}
 }
