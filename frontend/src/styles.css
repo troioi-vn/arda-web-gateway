@@ -126,6 +126,10 @@ button[aria-pressed="true"] {
   padding: 8px 14px;
   color: var(--paper);
 }
+.reconnect.online {
+  color: #8acdb2;
+  border-color: #3f6f60;
+}
 .screen {
   position: relative;
   overflow: hidden;
@@ -238,6 +242,62 @@ pre {
   width: max-content;
   max-width: 96%;
 }
+.second {
+  margin-top: 12px;
+}
+.copilot {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 14px 18px 18px;
+  background: #102124;
+  border: 1px solid #466060;
+  border-radius: 8px;
+  text-align: left;
+}
+.copilot header {
+  height: auto;
+}
+.copilot h2 {
+  margin: 0;
+  font: 600 22px "Cormorant Garamond", Georgia, serif;
+  color: var(--gold);
+}
+.copilot p {
+  margin: 10px 0 0;
+  max-width: none;
+  line-height: 1.55;
+  color: var(--paper);
+}
+.copilot p.online {
+  color: #8acdb2;
+}
+.copilot p.warning {
+  color: var(--faint);
+}
+.copilot .link,
+.copilot .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.copilot .link input {
+  flex: 1 1 180px;
+  padding: 8px 10px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+}
+.copilot .primary {
+  padding: 8px 14px;
+  gap: 8px;
+}
 form {
   background: #102124;
   border: 1px solid var(--rule);
@@ -294,6 +354,9 @@ footer {
     font-size: 20px;
     gap: 6px;
   }
+  .actions [role="status"] {
+    white-space: nowrap;
+  }
   .reconnect {
     padding: 7px;
   }
@@ -349,6 +412,9 @@ footer {
   .actions {
     gap: 5px;
     font-size: 11px;
+  }
+  .actions .reconnect {
+    padding: 7px 5px;
   }
   .brand {
     font-size: 17px;

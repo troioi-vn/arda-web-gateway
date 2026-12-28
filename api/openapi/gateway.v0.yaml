@@ -18,7 +18,7 @@ paths:
         __Host-arda session cookie. The terminal, session and command endpoints use that
         cookie to select an isolated browser session. Upgrades and POSTs require the
         configured Origin. Keep the socket open to use the session endpoints. The last
-        tab may rejoin within 90 seconds. State and suggestion endpoints are local only.
+        tab may rejoin within 90 seconds, or up to 10 minutes while a copilot keeps calling. State and suggestion endpoints are local only.
         First message is `session.status` with recent output in text. Later status events update metadata only.
       responses:
         "403":
@@ -82,6 +82,44 @@ paths:
           $ref: "#/components/responses/SessionNotConnectedError"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v0/copilot/link:
+    post:
+      operationId: postCopilotLink
+      summary: Issue a key that lets one agent share this browser session
+      description: >
+        Public deployments only, 404 when APP_PUBLIC_COPILOT=0. Requires the browser cookie,
+        the configured Origin and an open terminal socket. A new link revokes the previous
+        one. The key follows # in the url, so no server or proxy receives it in a request
+        line. It is shown once. The agent sends it to /mcp as a bearer token.
+      responses:
+        "200":
+          description: Link issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessCopilotLinkResponse"
+        "403":
+          description: Public origin or cookie check failed
+        "409":
+          $ref: "#/components/responses/SessionNotConnectedError"
+  /api/v0/copilot/revoke:
+    post:
+      operationId: postCopilotRevoke
+      summary: Disconnect the agent and drop its unsent lines
+      description: >
+        Same access rules as /api/v0/copilot/link. Succeeds even without an active link.
+        The game connection and the player's own queued lines stay.
+      responses:
+        "200":
+          description: No agent has access any more
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessCopilotRevokeResponse"
+        "403":
+          description: Public origin or cookie check failed
+        "409":
+          $ref: "#/components/responses/SessionNotConnectedError"
   /api/v0/session/status:
     get:
       operationId: getSessionStatus
@@ -526,6 +564,29 @@ components:
       discriminator:
         propertyName: event
       description: Runtime WebSocket event envelope for terminal stream updates.
+    CopilotState:
+      type: string
+      enum: [none, waiting, connected]
+      description: >
+        Absent when copilots are off, as in local mode. waiting means that nobody has used the
+        link yet. connected means that an agent has used it at least once.
+    CopilotLinkPayload:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url:
+          type: string
+          description: Instructions for the agent, with the secret key after #.
+        expires_at:
+          type: string
+          format: date-time
+    CopilotRevokePayload:
+      type: object
+      required: [revoked]
+      properties:
+        revoked:
+          type: boolean
+          description: False when there was no active link.
     TerminalSessionStatusEvent:
       type: object
       required: [event, session_id, connected, queue_depth, queue_max, timestamp]
@@ -547,6 +608,12 @@ components:
           type: integer
         queue_max:
           type: integer
+        copilot:
+          $ref: "#/components/schemas/CopilotState"
+        copilot_until:
+          type: string
+          format: date-time
+          description: When the current link expires.
         timestamp:
           type: string
           format: date-time
@@ -574,6 +641,12 @@ components:
           type: integer
         queue_max:
           type: integer
+        copilot:
+          $ref: "#/components/schemas/CopilotState"
+        copilot_until:
+          type: string
+          format: date-time
+          description: When the current link expires.
         timestamp:
           type: string
           format: date-time
@@ -602,6 +675,12 @@ components:
           type: integer
         queue_max:
           type: integer
+        copilot:
+          $ref: "#/components/schemas/CopilotState"
+        copilot_until:
+          type: string
+          format: date-time
+          description: When the current link expires.
         timestamp:
           type: string
           format: date-time
@@ -732,6 +811,22 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/HealthPayload"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    SuccessCopilotLinkResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/CopilotLinkPayload"
+        meta:
+          $ref: "#/components/schemas/Meta"
+    SuccessCopilotRevokeResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/CopilotRevokePayload"
         meta:
           $ref: "#/components/schemas/Meta"
     SuccessSessionStatusResponse:

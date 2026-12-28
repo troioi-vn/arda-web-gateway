@@ -24,12 +24,15 @@ import (
 )
 
 type terminalEvent struct {
-	Event      string `json:"event"`
-	SessionID  string `json:"session_id"`
-	Connected  bool   `json:"connected"`
-	Text       string `json:"text"`
-	QueueDepth int    `json:"queue_depth"`
-	QueueMax   int    `json:"queue_max"`
+	Event        string `json:"event"`
+	SessionID    string `json:"session_id"`
+	Connected    bool   `json:"connected"`
+	Text         string `json:"text"`
+	QueueDepth   int    `json:"queue_depth"`
+	QueueMax     int    `json:"queue_max"`
+	PrivateInput bool   `json:"private_input"`
+	Copilot      string `json:"copilot"`
+	CopilotUntil string `json:"copilot_until"`
 }
 
 type upstreamCommand struct {

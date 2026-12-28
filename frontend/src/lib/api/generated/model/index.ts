@@ -7,6 +7,9 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './copilotLinkPayload';
+export * from './copilotRevokePayload';
+export * from './copilotState';
 export * from './emptyObject';
 export * from './enqueueCommandRequest';
 export * from './enqueuePayload';
@@ -44,6 +47,8 @@ export * from './stateSnapshotPayload';
 export * from './stateSnapshotPayloadEquipment';
 export * from './stateSnapshotPayloadOrEmpty';
 export * from './stateSnapshotPayloadPosition';
+export * from './successCopilotLinkResponse';
+export * from './successCopilotRevokeResponse';
 export * from './successEnqueueResponse';
 export * from './successHealthResponse';
 export * from './successSessionStatusResponse';

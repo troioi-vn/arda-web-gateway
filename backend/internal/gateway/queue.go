@@ -22,6 +22,7 @@ type SendFailureFunc func(command string, err error, queueDepth int, queueMax in
 type Ticket struct {
 	repeatKey uint64 // Reservation under Manager.mu. Cleared on write or veto.
 	guard     *StepGuard
+	seat      *Seat   // Under Manager.mu. Nil for the player and local agents.
 	series    *series // Under Manager.mu, like settled.
 	settled   bool    // This смотреть has its answer.
 	command   string

@@ -45,6 +45,7 @@ type batchReport struct {
 
 type batch struct {
 	manager        *gateway.Manager
+	seat           *gateway.Seat
 	session        string
 	lines          []string
 	cursor         int64 // where the batch began
@@ -87,7 +88,7 @@ func (b batch) run(ctx context.Context) (batchReport, error) {
 		if ctx.Err() != nil {
 			return stop(i, "", "wait_expired")
 		}
-		guard := gateway.StepGuard{After: b.cursor, Hazards: b.hazards, Done: ctx.Done(), Fight: b.requireFight, Target: b.target}
+		guard := gateway.StepGuard{After: b.cursor, Hazards: b.hazards, Done: ctx.Done(), Fight: b.requireFight, Target: b.target, Seat: b.seat}
 		if b.requireFight {
 			// The writer decides. This only spares the tabs a line that cannot leave.
 			out, _ := b.manager.Observe(b.cursor)

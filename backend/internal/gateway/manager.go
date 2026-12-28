@@ -50,6 +50,8 @@ type TerminalEvent struct {
 	QueueMax        int    `json:"queue_max"`
 	QueueRejectCode string `json:"queue_reject_code,omitempty"`
 	Timestamp       string `json:"timestamp"`
+	Copilot         string `json:"copilot,omitempty"`
+	CopilotUntil    string `json:"copilot_until,omitempty"`
 }
 
 type Status struct {
@@ -69,6 +71,10 @@ type Manager struct {
 	OnAsk    func(sessionID string, ask state.Ask) // Every public line, after OnAction.
 
 	// Serialize dial and teardown without blocking status reads during network I/O.
+	// Public sessions keep output around password prompts out of agent reads.
+	// Their repeat limit applies to agents only.
+	Public bool
+
 	lifecycle     sync.Mutex
 	mu            sync.Mutex
 	logger        *slog.Logger
@@ -81,6 +87,7 @@ type Manager struct {
 	session session
 	clients map[chan TerminalEvent]struct{}
 	output  transcript
+	copilot CopilotStatus
 }
 
 type session struct {
@@ -158,7 +165,7 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		if m.session.conn != conn {
 			return false
 		}
-		if t.series != nil && t.series.cut != nil {
+		if t.seat.Revoked() || t.seat != nil && m.session.privateInput || t.series != nil && t.series.cut != nil {
 			t.repeatKey = 0
 			m.publishLocked("session.status", "")
 			return false
@@ -275,15 +282,19 @@ type Receipt struct {
 }
 
 func (m *Manager) EnqueueBrowser(expected, command string, literal bool) (Status, error) {
-	r, err := m.enqueue(expected, []string{command}, false, literal, nil)
+	r, err := m.enqueue(expected, []string{command}, false, literal, nil, nil)
 	return r.Status, err
 }
 
 func (m *Manager) EnqueueAgent(expected string, lines []string) (Receipt, error) {
+	return m.EnqueueSeat(nil, expected, lines)
+}
+
+func (m *Manager) EnqueueSeat(seat *Seat, expected string, lines []string) (Receipt, error) {
 	if expected == "" {
 		return Receipt{}, ErrSessionNotConnected
 	}
-	return m.enqueue(expected, lines, true, false, nil)
+	return m.enqueue(expected, lines, true, false, nil, seat)
 }
 
 // StepGuard covers the gap between checking a paced step and its turn
@@ -294,6 +305,7 @@ type StepGuard struct {
 	Hazards state.HazardSet
 	Done    <-chan struct{}
 	Fight   bool  // The line may leave only while a fight is known to be on.
+	Seat    *Seat // Whose line it is, nil for a local agent.
 	Target  int64 // And only while it is with this opponent, see state.Target. Zero for any.
 }
 
@@ -320,7 +332,7 @@ func (m *Manager) EnqueueStep(expected, line string, guard StepGuard) (Receipt, 
 	if expected == "" {
 		return Receipt{}, ErrSessionNotConnected
 	}
-	return m.enqueue(expected, []string{line}, true, false, &guard)
+	return m.enqueue(expected, []string{line}, true, false, &guard, guard.Seat)
 }
 
 // PlanAgent validates a batch and expands its routes without queueing anything.
@@ -403,16 +415,19 @@ func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal b
 	return commands, receipt, nil
 }
 
-func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool, guard *StepGuard) (Receipt, error) {
+func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool, guard *StepGuard, seat *Seat) (Receipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if seat.Revoked() {
+		return Receipt{}, ErrSeatRevoked
+	}
 	commands, receipt, err := m.planLocked(expected, lines, fromMCP, literal)
 	if err != nil {
 		return receipt, err
 	}
 	s := &m.session
 	var keys []uint64
-	if s.inbox.HasPrompt && !s.privateInput && !literal {
+	if s.inbox.HasPrompt && !s.privateInput && !literal && (fromMCP || !m.Public) {
 		keys, err = s.repeatKeys(commands)
 		if err != nil {
 			receipt.Unread = m.unreadLocked()
@@ -428,6 +443,9 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	// Even if the worker popped a ticket, its handoff waits for m.mu.
 	for i, key := range keys {
 		tickets[i].repeatKey = key
+	}
+	for _, t := range tickets {
+		t.seat = seat
 	}
 	if fromMCP && guard == nil {
 		joinSeries(tickets, commands)
@@ -529,7 +547,7 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 			}
 			if text != "" {
 				m.session.lastActivity = time.Now().UTC()
-				chunk := Chunk{Text: text, Rules: m.Catalog.Current()}
+				chunk := Chunk{Text: text, Private: private || filter.privateData, Rules: m.Catalog.Current()}
 				if m.onTerminal != nil {
 					// Echo can switch on and off within one read. Never offer
 					// private data to the inbox, even on a transition.

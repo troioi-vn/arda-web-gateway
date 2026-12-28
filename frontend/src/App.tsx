@@ -2,6 +2,7 @@ import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, 
 import {
   ArrowDown,
   ArrowRight,
+  Bot,
   Compass,
   CornerDownLeft,
   LockKeyhole,
@@ -12,12 +13,17 @@ import {
   X,
 } from "lucide-react";
 import { postCommandsEnqueue, postSessionConnect, postSessionDisconnect } from "./lib/api/generated/gateway";
+import type { CopilotLinkPayload } from "./lib/api/generated/model";
 import { clean, useTerminal } from "./useTerminal";
+import { Copilot } from "./Copilot";
 import { Horizon } from "./Horizon";
 import { renderAnsi } from "./ansi";
 
 function App() {
-  const { ready, connected, queue, session, output, error, setError, append, privateInput } = useTerminal();
+  const { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil } =
+    useTerminal();
+  const [panel, setPanel] = useState(false);
+  const [link, setLink] = useState<CopilotLinkPayload>();
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
   const [masked, setMasked] = useState(false);
@@ -141,6 +147,18 @@ function App() {
           <span role="status" className={playing ? "online" : ""}>
             {label}
           </span>
+          {copilot && !welcome && (
+            <button
+              className={copilot === "connected" ? "reconnect online" : "reconnect"}
+              aria-expanded={panel}
+              title={copilot === "connected" ? "Копайлот на связи" : undefined}
+              onClick={() => setPanel(!panel)}
+              disabled={!ready}
+            >
+              <Bot size={16} />
+              Копайлот
+            </button>
+          )}
           {!welcome && (
             <button className="reconnect" onClick={toggleSession} disabled={!ready || busy}>
               {connected ? <LogOut size={16} /> : <ArrowRight size={16} />}
@@ -158,6 +176,12 @@ function App() {
             <button className="primary" onClick={toggleSession} disabled={!ready || busy}>
               {busy ? "Подключение…" : "Подключиться"} <ArrowRight size={19} />
             </button>
+            {copilot && (
+              <button className="reconnect second" aria-expanded={panel} onClick={() => setPanel(true)} disabled={!ready}>
+                <Bot size={17} />
+                {copilot === "none" ? "Подключить копайлота" : "Копайлот"}
+              </button>
+            )}
             <p>
               При выборе кодировки введи <kbd>1</kbd> для Windows-1251.
             </p>
@@ -182,6 +206,19 @@ function App() {
               {playing && <span className="cursor" />}
             </pre>
           </div>
+        )}
+        {panel && copilot && (
+          <Copilot
+            state={copilot}
+            until={copilotUntil}
+            link={link}
+            setLink={setLink}
+            onError={setError}
+            onClose={() => {
+              setPanel(false);
+              field.current?.focus();
+            }}
+          />
         )}
         {!follow && (
           <button className="latest" onClick={() => setFollow(true)}>

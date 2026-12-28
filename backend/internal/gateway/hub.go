@@ -39,6 +39,9 @@ func (m *Manager) eventLocked(kind, text string) TerminalEvent {
 	st := m.statusLocked()
 	event := TerminalEvent{Event: kind, SessionID: st.SessionID, Connected: st.Connected, PrivateInput: st.PrivateInput,
 		Text: text, QueueDepth: st.QueueDepth, QueueMax: st.QueueMax, Timestamp: time.Now().UTC().Format(time.RFC3339Nano)}
+	if event.Copilot = m.copilot.State; !m.copilot.Until.IsZero() {
+		event.CopilotUntil = m.copilot.Until.UTC().Format(time.RFC3339)
+	}
 	if kind == "queue.rejected" {
 		event.QueueRejectCode = "QUEUE_FULL"
 	}
@@ -65,8 +68,10 @@ const maxOutputBytes = 32 * 1024
 // Chunk pins the rules used at ingestion until this text leaves history.
 // Replaying a prompt must not reinterpret an earlier reply under new rules.
 type Chunk struct {
-	Text  string
-	Rules *catalog.Set
+	Text string
+	// Private marks output that came while the game asked for hidden input.
+	Private bool
+	Rules   *catalog.Set
 	// Remotes marks the answers that describe another place. Only the sent lines tell.
 	Remotes []state.RemotePrompt
 }
@@ -80,6 +85,16 @@ func joinChunks(chunks []Chunk) string {
 	var b strings.Builder
 	for _, c := range chunks {
 		b.WriteString(c.Text)
+	}
+	return b.String()
+}
+
+func publicChunks(chunks []Chunk) string {
+	var b strings.Builder
+	for _, c := range chunks {
+		if !c.Private {
+			b.WriteString(c.Text)
+		}
 	}
 	return b.String()
 }
@@ -248,10 +263,14 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 	if missed {
 		offset = 0
 	}
+	text := joinChunks(t.chunks[offset:])
+	if m.Public {
+		text = publicChunks(t.chunks[offset:])
+	}
 	return Output{
 		PromptStatus:   m.session.inbox.PromptStatus,
 		PrivateThrough: m.session.privateThrough,
-		Status:         m.statusLocked(), Text: joinChunks(t.chunks[offset:]),
+		Status:         m.statusLocked(), Text: text,
 		Cursor: t.cursor, Truncated: missed && after != 0,
 		LastRoomChange:   m.session.inbox.LastRoomChange(),
 		QuestReady:       m.session.inbox.QuestReady,

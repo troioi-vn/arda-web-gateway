@@ -38,6 +38,11 @@ func NewService(sqlitePath string, logger *slog.Logger) *Service {
 	return svc
 }
 
+// NewMemoryService keeps nothing on disk. Public sessions must leave no trace.
+func NewMemoryService(logger *slog.Logger) *Service {
+	return &Service{logger: logger, parser: NewParser(), store: newMemoryStore()}
+}
+
 // NoteAction runs at the write boundary, in the same order as Ingest.
 // A move may have succeeded even if its reply never arrives. Only fresh
 // exits can reestablish the room. A partial reply predates this attack.
