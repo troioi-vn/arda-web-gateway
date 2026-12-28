@@ -175,6 +175,8 @@ paths:
         Local gameplay also rejects any route that would reach 45 identical
         consecutive sends, including pending reservations. HTTP 429 REPEAT_LIMIT
         is a stop. Never retry automatically. The public terminal is unaffected.
+        HTTP 409 INPUT_ANSWERED refuses a literal line typed for a hidden prompt that
+        the copilot has just answered.
       requestBody:
         required: true
         content:
@@ -259,6 +261,7 @@ components:
             - SESSION_ALREADY_CONNECTED
             - QUEUE_FULL
             - REPEAT_LIMIT
+            - INPUT_ANSWERED
             - UPSTREAM_UNAVAILABLE
             - INTERNAL_ERROR
         message:
@@ -768,7 +771,10 @@ components:
           type: integer
         queue_reject_code:
           type: string
-          enum: [QUEUE_FULL]
+          enum: [QUEUE_FULL, INPUT_ANSWERED]
+          description: >
+            INPUT_ANSWERED means that the copilot had already answered the hidden prompt, so the
+            player's line was dropped instead of reaching the game as a visible command.
         timestamp:
           type: string
           format: date-time

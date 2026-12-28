@@ -19,7 +19,7 @@ import (
 func TestMCPVersion(t *testing.T) {
 	a := newAgent(t)
 	server := a.client.InitializeResult().ServerInfo
-	if server.Name != "arda" || server.Version != "0.6.0" {
+	if server.Name != "arda" || server.Version != "0.7.0" {
 		t.Fatal(server)
 	}
 }
@@ -78,6 +78,10 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing player_away", away)
 			}
 			delete(props, "player_away")
+			if hidden := props["hidden_input"].(args)["properties"].(args); len(hidden) != 3 || hidden["asks"].(args)["type"] != "string" {
+				t.Fatal("missing hidden_input", hidden)
+			}
+			delete(props, "hidden_input")
 			if target := props["target"].(args)["properties"].(args); len(target) != 4 || target["token"].(args)["type"] != "string" {
 				t.Fatal("missing target", target)
 			}

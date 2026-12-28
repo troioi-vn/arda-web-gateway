@@ -370,7 +370,7 @@ func TestCopilotToolsAndPage(t *testing.T) {
 		t.Fatalf("initialize: %d %s", code, body)
 	}
 	_, body = s.mcp(v.key, "tools/list", args{})
-	for tool, want := range map[string]bool{"arda_read": true, "arda_send": true, "arda_ack": true, "arda_connect": false, "arda_disconnect": false} {
+	for tool, want := range map[string]bool{"arda_read": true, "arda_send": true, "arda_ack": true, "arda_connect": true, "arda_disconnect": false} {
 		if strings.Contains(string(body), `"name":"`+tool+`"`) != want {
 			t.Errorf("%s: want %v", tool, want)
 		}
@@ -407,7 +407,7 @@ func TestCopilotWithRealClient(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 4 {
 		t.Fatalf("%v %+v", err, tools)
 	}
 	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "arda_send", Arguments: args{"session_id": v.id, "command": "смотреть"}})

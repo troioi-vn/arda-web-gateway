@@ -25,6 +25,8 @@ type Ticket struct {
 	seat      *Seat   // Under Manager.mu. Nil for the player and local agents.
 	series    *series // Under Manager.mu, like settled.
 	settled   bool    // This смотреть has its answer.
+	hidden    int64   // Number of the hidden prompt this line was typed for, or zero.
+	secret    uint64  // Seeded hash of a copilot's password.
 	command   string
 	left      chan struct{}
 

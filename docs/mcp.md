@@ -8,7 +8,7 @@ Three ways in, one set of tools.
 | Public gateway | `https://<domain>/mcp` | A copilot key from the player. It opens that player's session only. |
 | Public gateway without an MCP client | The same address with plain HTTP POST | The [copilot page](../backend/internal/httpapi/copilot.md) has a `curl` example. |
 
-Version numbers below refer to gateway releases. The copilot link arrived in 0.6.0. See [copilot lessons](copilot-lessons.md)
+Version numbers below refer to gateway releases. The copilot link arrived in 0.6.0, login by the copilot in 0.7.0. See [copilot lessons](copilot-lessons.md)
 for habits worth building into an agent's scripts.
 
 ## Local setup
@@ -25,13 +25,27 @@ Run `make play`, then add this Streamable HTTP endpoint to your client.
 
 ## Copilot on the public gateway
 
-The player clicks **Копайлот** and gives the link to an agent. The part after `#`
+The player clicks **Копайлот** and pastes a ready message to an agent. In its link the part after `#`
 is the key. Send it as `Authorization: Bearer <key>` and never put it in a URL.
 
-- A copilot gets `arda_read`, `arda_send` and `arda_ack`. The player connects
-  and disconnects the game.
-- Login and other private input stay hidden. While `private_input` is true, text
-  is withheld and commands are refused.
+- A copilot gets `arda_read`, `arda_send`, `arda_ack` and `arda_connect`. Only the
+  player disconnects. `arda_connect` leaves an open game alone and waits
+  five seconds between two dials.
+- The [copilot page](../backend/internal/httpapi/copilot.md) leads the agent through login.
+- While `private_input` is true, text is withheld and commands are refused.
+  `hidden_input` tells what the game wants.
+
+  | Field | Meaning |
+  | --- | --- |
+  | `asks` | `password`, `new_password`, `repeat_password` or `unknown`. Guessed from the prompt. |
+  | `answered` | The copilot or the player has replied. Wait with `arda_read`. |
+  | `refused` | The game rejected the last hidden line, asked again or hung up. Ask the player. |
+
+- `{"session_id":"…","password":"…","wait_ms":10000}` for `arda_send` answers the prompt with
+  one hidden line. Each prompt takes one answer, whoever is first. The gateway never
+  shows, returns or logs the line. The player sees `MCP › [скрытая строка]`.
+  A refused password is not sent twice, and after three refusals
+  the link accepts none until somebody gets into the game.
 - A key lasts two hours. A newer link replaces it, and the player can revoke it
   at any time. Unsent lines from the copilot are dropped. After that every
   call gets HTTP 401. Don't retry it, ask the player for a new link.

@@ -20,7 +20,7 @@ import { Horizon } from "./Horizon";
 import { renderAnsi } from "./ansi";
 
 function App() {
-  const { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil } =
+  const { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil, hiddenByCopilot } =
     useTerminal();
   const [panel, setPanel] = useState(false);
   const [link, setLink] = useState<CopilotLinkPayload>();
@@ -59,6 +59,14 @@ function App() {
     setMasked(false);
     setFollow(true);
   }, [session, connected]);
+
+  // The copilot was quicker. A half-typed password must not stay in the field and
+  // leave with the next Enter as an ordinary command.
+  useEffect(() => {
+    if (!hiddenByCopilot) return;
+    setInput("");
+    setMasked(false);
+  }, [hiddenByCopilot]);
 
   useEffect(() => {
     if (playing) field.current?.focus();
@@ -101,7 +109,9 @@ function App() {
               : "Очередь заполнена. Повтори команду позже."
             : response.status === 400
               ? "Нужна одна строка в кодировке Windows-1251."
-              : "Сессия закрыта. Подключись заново.",
+              : response.data?.error?.code === "INPUT_ANSWERED"
+                ? "Копайлот уже ответил на этот запрос. Твоя строка не отправлена."
+                : "Сессия закрыта. Подключись заново.",
         );
         if (!hidden) setInput((current) => current || command);
         return;
@@ -209,6 +219,7 @@ function App() {
         )}
         {panel && copilot && (
           <Copilot
+            connected={connected}
             state={copilot}
             until={copilotUntil}
             link={link}

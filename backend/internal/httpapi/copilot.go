@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
@@ -29,9 +30,10 @@ type publicLimits struct {
 	grace   time.Duration // After the last tab closes.
 	copilot time.Duration // The same, at most, while the copilot keeps calling.
 	link    time.Duration // From the button to the end, however busy the link is.
+	redial  time.Duration // Between two connections opened by one copilot.
 }
 
-var defaultLimits = publicLimits{grace: 90 * time.Second, copilot: 10 * time.Minute, link: 2 * time.Hour}
+var defaultLimits = publicLimits{grace: 90 * time.Second, copilot: 10 * time.Minute, link: 2 * time.Hour, redial: 5 * time.Second}
 
 type keyHash [sha256.Size]byte
 
@@ -69,7 +71,7 @@ func (p *browserPool) issue(s *browserSession, w http.ResponseWriter, req *http.
 	key := base64.RawURLEncoding.EncodeToString(raw[:])
 	link := &copilotLink{session: s, seat: gateway.NewSeat(), hash: sha256.Sum256([]byte(key)), expires: time.Now().Add(p.limits.link)}
 	link.handler = newMCPHandler(p.cfg, s.router.manager.(*gateway.Manager), s.router.state,
-		&remoteAgent{seat: link.seat, away: func() *playerAway { return p.away(s) }})
+		&remoteAgent{seat: link.seat, redial: p.limits.redial, away: func() *playerAway { return p.away(s) }})
 
 	p.mu.Lock()
 	p.closeLink(s.link)
@@ -146,7 +148,7 @@ func (p *browserPool) deadline(s *browserSession, now time.Time) time.Time {
 	return end
 }
 
-const deadLink = "This copilot link does not work: it is wrong, expired, replaced or revoked. Do not retry. Ask the player to press «Подключить копайлота» again."
+const deadLink = "This copilot link does not work: it is wrong, expired, replaced or revoked. Do not retry. Ask the player to press «Копайлот» in the terminal and send you the new message."
 
 // serveMCP never looks at the browser cookie, so another site cannot borrow it.
 // Unknown, expired and revoked keys get the same answer.
@@ -205,6 +207,10 @@ func (p *browserPool) serveCopilotPage(w http.ResponseWriter, _ *http.Request) {
 type remoteAgent struct {
 	seat *gateway.Seat
 	away func() *playerAway
+
+	mu     sync.Mutex // Guards dialed and serializes dials.
+	dialed time.Time
+	redial time.Duration
 }
 
 // forAgent ends a call when its seat is revoked and withholds the result.

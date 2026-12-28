@@ -1,11 +1,18 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { postCopilotLink, postCopilotRevoke } from "./lib/api/generated/gateway";
+import { postCopilotLink, postCopilotRevoke, postSessionConnect } from "./lib/api/generated/gateway";
 import type { CopilotLinkPayload, CopilotState } from "./lib/api/generated/model";
 
 const time = (at: string) => new Date(at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
 
+const invitation = (url: string) =>
+  `Подключись копайлотом к моей игре в Арду, это текстовая ролевая игра по Средиземью. Открой ссылку: там инструкция, как подключиться, войти или создать персонажа. Пройди её по шагам, потом осмотрись и расскажи, что видишь.
+Часть ссылки после # — ключ от моей игры, никому его не показывай.
+
+${url}`;
+
 type Props = {
+  connected: boolean;
   state: CopilotState;
   until: string;
   link?: CopilotLinkPayload;
@@ -14,9 +21,10 @@ type Props = {
   onClose: () => void;
 };
 
-export function Copilot({ state, until, link, setLink, onError, onClose }: Props) {
+export function Copilot({ connected, state, until, link, setLink, onError, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const text = useRef<HTMLTextAreaElement>(null);
   const active = state !== "none";
   // Another tab may have replaced the link since. Its key is unknown here.
   const url = active && link?.expires_at === until ? link.url : "";
@@ -38,8 +46,25 @@ export function Copilot({ state, until, link, setLink, onError, onClose }: Props
       const response = await postCopilotLink();
       if (response.status !== 200) return false;
       setLink(response.data.data);
+      if (!connected) void connect();
       return true;
     });
+  // The message is ready at once. A slow or failed dial must not hide it.
+  async function connect() {
+    const failed = "Арда пока не отвечает. Копайлот попробует подключиться сам.";
+    try {
+      const response = await postSessionConnect({});
+      if (response.status !== 200 && response.data?.error?.code !== "SESSION_ALREADY_CONNECTED") onError(failed);
+    } catch {
+      onError(failed);
+    }
+  }
+  // Opening the panel is the request. After «Отключить» a new message takes a click.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (state === "none" && !asked.current) void create();
+    asked.current = true;
+  }, []);
   const revoke = () =>
     run(async () => {
       const response = await postCopilotRevoke();
@@ -62,35 +87,46 @@ export function Copilot({ state, until, link, setLink, onError, onClose }: Props
         </p>
       )}
       <p>
-        Отдай ссылку своему ИИ-агенту. Он подключится к твоей игре, будет видеть вывод и сможет отправлять
-        команды. Ты играешь как обычно, а его команды видишь в терминале с пометкой «MCP ›».
+        {url
+          ? "Скопируй сообщение и вставь своему ИИ-агенту. Он сам войдёт в игру или поможет создать персонажа."
+          : "Твой ИИ-агент подключится к игре, войдёт и будет помогать. Ты играешь как обычно, а его команды видишь в терминале с пометкой «MCP ›»."}
       </p>
       {url && (
         <div className="link">
-          <input readOnly aria-label="Ссылка для агента" value={url} onFocus={(e) => e.target.select()} />
+          <textarea
+            readOnly
+            rows={7}
+            ref={text}
+            aria-label="Сообщение для агента"
+            value={invitation(url)}
+            onFocus={(e) => e.target.select()}
+          />
           <button
             className="primary"
             onClick={() =>
-              navigator.clipboard.writeText(url).then(
+              navigator.clipboard.writeText(invitation(url)).then(
                 () => setCopied(true),
-                () => onError("Не удалось скопировать. Выдели ссылку и скопируй вручную."),
+                () => {
+                  text.current?.focus();
+                  onError("Не удалось скопировать. Текст выделен, скопируй его вручную.");
+                },
               )
             }
           >
             {copied ? <Check size={16} /> : <Copy size={16} />}
-            {copied ? "Скопировано" : "Скопировать"}
+            {copied ? "Скопировано" : "Скопировать сообщение"}
           </button>
         </div>
       )}
       <p className="warning">
         {active && !url
-          ? "Показать ссылку ещё раз нельзя. Новая отключит прежнюю."
-          : "Ссылка работает как ключ от персонажа, пока действует. Дай её только своему агенту. Пароль вводи сам, агент его не увидит."}
+          ? "Показать сообщение ещё раз нельзя. Новое отключит прежнюю ссылку."
+          : "Ссылка работает как ключ от персонажа. Отдавай её только своему агенту. Пароль в чат не присылай: введи его здесь, агент его не увидит."}
       </p>
       <div className="choices">
         {!url && (
           <button className="primary" disabled={busy} onClick={create}>
-            {active ? "Новая ссылка" : "Получить ссылку"}
+            {active ? "Новое сообщение" : "Получить сообщение для агента"}
           </button>
         )}
         {active && (

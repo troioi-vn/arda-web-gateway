@@ -128,6 +128,8 @@ func (r *Router) handleEnqueueCommand(w http.ResponseWriter, req *http.Request) 
 			writeError(r.logger, w, http.StatusConflict, requestID, "SESSION_NOT_CONNECTED", "session is not connected", map[string]any{
 				"session_id": status.SessionID,
 			})
+		case errors.Is(err, gateway.ErrHiddenAnswered):
+			writeError(r.logger, w, http.StatusConflict, requestID, "INPUT_ANSWERED", "the copilot has already answered this prompt", nil)
 		case errors.Is(err, gateway.ErrInvalidCommand):
 			writeError(r.logger, w, http.StatusBadRequest, requestID, "INVALID_REQUEST", err.Error(), nil)
 		case errors.Is(err, gateway.ErrRepeatLimit):

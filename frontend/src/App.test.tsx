@@ -184,39 +184,70 @@ describe("Arda terminal", () => {
     expect(screen.queryByText("Подключить копайлота")).not.toBeInTheDocument();
   });
 
-  it("shows a copilot link once and takes it back", async () => {
+  const link = (url: string, connect = () => Response.json({ data: {} })) =>
+    fetchMock.mockImplementation(async (path: string) =>
+      path.endsWith("connect")
+        ? connect()
+        : Response.json({ data: path.endsWith("link") ? { url, expires_at: until } : { revoked: true } }),
+    );
+  const paths = () => fetchMock.mock.calls.map(([path]) => path);
+
+  it("hands over one message, connects to the game and takes the link back", async () => {
     const user = userEvent.setup();
     const url = "https://arda.example/copilot#secret";
-    fetchMock.mockImplementation(async (path: string) =>
-      Response.json({ data: path.endsWith("link") ? { url, expires_at: until } : { revoked: true } }),
-    );
+    link(url);
     status("none");
     await user.click(screen.getByText("Подключить копайлота"));
-    expect(fetchMock).not.toHaveBeenCalled();
-    await user.click(screen.getByText("Получить ссылку"));
     status("waiting", until);
-    expect(screen.getByLabelText("Ссылка для агента")).toHaveValue(url);
-    await user.click(screen.getByText("Скопировать"));
-    expect(await navigator.clipboard.readText()).toBe(url);
+    expect(paths()).toEqual(["/api/v0/copilot/link", "/api/v0/session/connect"]);
+    const text = (screen.getByLabelText("Сообщение для агента") as HTMLTextAreaElement).value;
+    expect(text).toMatch(/^Подключись копайлотом/);
+    expect(text.endsWith(`\n${url}`)).toBe(true);
+    await user.click(screen.getByText("Скопировать сообщение"));
+    expect(await navigator.clipboard.readText()).toBe(text);
     status("connected", until);
     expect(screen.getByText(/На связи, действует до/)).toBeInTheDocument();
     await user.click(screen.getByText("Отключить копайлота"));
     expect(fetchMock).toHaveBeenLastCalledWith("/api/v0/copilot/revoke", expect.anything());
     status("none");
-    expect(screen.queryByLabelText("Ссылка для агента")).not.toBeInTheDocument();
-    expect(screen.getByText("Получить ссылку")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Сообщение для агента")).not.toBeInTheDocument();
+    expect(screen.getByText("Получить сообщение для агента")).toBeInTheDocument();
+    expect(paths()).toHaveLength(3); // No new link by itself.
+  });
+
+  it("keeps the message when the game does not answer", async () => {
+    const user = userEvent.setup();
+    link("https://arda.example/copilot#k", () => Response.json({ error: {} }, { status: 502 }));
+    status("none");
+    await user.click(screen.getByText("Подключить копайлота"));
+    status("waiting", until);
+    expect(screen.getByLabelText("Сообщение для агента")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Копайлот попробует подключиться сам");
   });
 
   it("does not show a link that another tab has replaced", async () => {
     const user = userEvent.setup();
-    fetchMock.mockImplementation(async () =>
-      Response.json({ data: { url: "https://arda.example/copilot#old", expires_at: until } }),
-    );
+    link("https://arda.example/copilot#old");
     status("none");
     await user.click(screen.getByText("Подключить копайлота"));
-    await user.click(screen.getByText("Получить ссылку"));
     status("waiting", "2026-12-28T14:05:00Z");
-    expect(screen.queryByLabelText("Ссылка для агента")).not.toBeInTheDocument();
-    expect(screen.getByText("Новая ссылка")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Сообщение для агента")).not.toBeInTheDocument();
+    expect(screen.getByText("Новое сообщение")).toBeInTheDocument();
+  });
+
+  it("leaves an open connection alone and drops a half-typed password", async () => {
+    const user = userEvent.setup();
+    link("https://arda.example/copilot#k");
+    const base = { connected: true, queue_depth: 0, queue_max: 20, copilot: "none" };
+    const emit = (event: string, payload: object) => Socket.current.emit(event, payload);
+    emit("session.status", { ...base, text: "Пароль: ", private_input: true });
+    await user.type(screen.getByLabelText("Пароль"), "полпаро");
+    emit("queue.accepted", { ...base, text: "MCP › [скрытая строка]" });
+    emit("session.status", { ...base, private_input: false });
+    emit("terminal.output", { text: "\nДобро пожаловать\n" });
+    expect(screen.getByLabelText("Команда")).toHaveValue("");
+    expect(screen.getByRole("log")).toHaveTextContent("MCP › [скрытая строка]");
+    await user.click(screen.getByText("Копайлот"));
+    expect(paths()).toEqual(["/api/v0/copilot/link"]);
   });
 });
