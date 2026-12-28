@@ -1,7 +1,7 @@
 # Runtime decisions and acceptance checks
 
 This is the implementation baseline for the [prototype](docs/roadmap.md).
-See the [README](README.md) for setup and MCP arguments.
+See the [README](README.md) for setup and the [MCP reference](docs/mcp.md) for arguments.
 
 ## Browser play
 
@@ -43,9 +43,33 @@ a manager. Require the configured Origin for upgrades and POSTs. Retain a
 disconnected browser for 90 seconds for refreshes, then close its upstream
 and discard pending input. Use a single process with no persistent state.
 
+### Copilot links
+
+- The player's terminal asks for a link. It carries 256 random bits after `#`,
+  which browsers never put in a request. NGINX logs request lines, so the agent
+  sends the key only as `Authorization: Bearer`. Keep only its hash in memory.
+- A link opens one session, lasts two hours and is replaced by the next one.
+  Wrong, expired, replaced and revoked keys get the same 401. Reject requests
+  from web pages by Origin. The key is the only credential, never a cookie.
+- Revocation takes the [seat](backend/internal/gateway/seat.go) away. The writer
+  checks the seat under the manager lock just before each line, so nothing the agent
+  queued leaves after the player's click. Waiting calls end at once.
+- The copilot has read, send and ack. Connecting, login and disconnecting belong
+  to the player. Withhold private text from every agent read, including older
+  chunks, and refuse agent lines while input is private.
+- After the last tab closes, copilot calls extend the 90 seconds to at most ten
+  minutes from that moment. Calls cannot move this limit.
+- The MCP SDK rejects a public Host arriving over loopback as DNS rebinding.
+  The public handler disables that check because it verifies Host and key itself.
+  The local handler keeps it.
+- Local mode has no key and one shared character. Never proxy it publicly.
+
 **Acceptance.** Two simultaneous browsers must exchange commands with separate
 simulated upstream sockets. Rejoin by cookie, reject stale IDs and foreign
 origins, expire just the closed browser and verify local-only routes are absent.
+Give both visitors a copilot. Check foreign, guessed, expired, replaced and
+revoked keys, revocation with queued lines, private input and a closed tab.
+[Copilot tests](backend/internal/httpapi/copilot_test.go) cover these.
 
 ## Shared MCP session
 

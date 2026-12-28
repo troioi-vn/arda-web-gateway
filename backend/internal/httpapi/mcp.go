@@ -463,7 +463,7 @@ func newMCPHandler(cfg config.Config, manager *gateway.Manager, snapshots stateS
 	if remote != nil {
 		instructions, seat = copilotInstructions, remote.seat
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "arda", Version: "0.5.43"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "arda", Version: "0.6.0"}, &mcp.ServerOptions{
 		Instructions: instructions,
 		// The tools never change while this process runs. Announcing changes
 		// invites clients to hold a stream open, which delays every shutdown.

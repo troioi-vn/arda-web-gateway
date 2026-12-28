@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 help:
 	@echo "make play          Build and run http://127.0.0.1:8787 (MCP at /mcp)"
-	@echo "make test          Go race tests, UI tests and production build"
+	@echo "make test          Go race tests, examples, UI tests and production build"
 	@echo "make run-backend   Run the Go service"
 	@echo "make dev-frontend  Start Vite with hot reload"
 	@echo "make api-generate  Regenerate the browser client"
@@ -25,6 +25,7 @@ run-backend:
 	cd backend && go run ./cmd/gateway
 
 test: frontend/node_modules/.arda-installed test-backend
+	python3 -B -m unittest discover -s examples
 	cd frontend && npm test && npm run build
 
 test-backend:

@@ -19,7 +19,7 @@ import (
 func TestMCPVersion(t *testing.T) {
 	a := newAgent(t)
 	server := a.client.InitializeResult().ServerInfo
-	if server.Name != "arda" || server.Version != "0.5.43" {
+	if server.Name != "arda" || server.Version != "0.6.0" {
 		t.Fatal(server)
 	}
 }
@@ -73,6 +73,11 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing vision")
 			}
 			delete(props, "vision")
+			// Copilots on the public gateway learn that the player has left.
+			if away := props["player_away"].(args)["properties"].(args); len(away) != 1 || away["closes_in_seconds"].(args)["type"] != "integer" {
+				t.Fatal("missing player_away", away)
+			}
+			delete(props, "player_away")
 			if target := props["target"].(args)["properties"].(args); len(target) != 4 || target["token"].(args)["type"] != "string" {
 				t.Fatal("missing target", target)
 			}
