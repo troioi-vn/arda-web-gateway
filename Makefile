@@ -3,10 +3,12 @@ SHELL := /bin/bash
 
 help:
 	@echo "make play          Build and run http://127.0.0.1:8787 (MCP at /mcp)"
-	@echo "make test          Go race tests, UI tests and production build"
+	@echo "make test          Go race tests, examples, UI tests and production build"
 	@echo "make run-backend   Run the Go service"
 	@echo "make dev-frontend  Start Vite with hot reload"
 	@echo "make api-generate  Regenerate the browser client"
+	@echo "make catalog-check Validate phrases and check generated reference"
+	@echo "make catalog-docs  Regenerate docs/phrases.md"
 
 frontend/node_modules/.arda-installed: frontend/package-lock.json frontend/package.json
 	cd frontend && npm ci --no-audit --no-fund
@@ -23,6 +25,7 @@ run-backend:
 	cd backend && go run ./cmd/gateway
 
 test: frontend/node_modules/.arda-installed test-backend
+	python3 -B -m unittest discover -s examples
 	cd frontend && npm test && npm run build
 
 test-backend:
@@ -42,3 +45,13 @@ docker-up:
 
 docker-down:
 	docker compose down --remove-orphans
+
+.PHONY: catalog-check catalog-docs
+catalog-check:
+	cd backend && go run ./cmd/gateway catalog check internal/catalog/phrases.txt
+	cd backend && go test ./internal/catalog ./internal/state -run Catalog
+
+catalog-docs:
+	@set -eu; file=$$(mktemp docs/phrases.md.XXXXXX); trap 'rm -f "$$file"' EXIT; \
+	(cd backend && go run ./cmd/gateway catalog docs internal/catalog/phrases.txt) > "$$file"; \
+	chmod 644 "$$file"; mv "$$file" docs/phrases.md

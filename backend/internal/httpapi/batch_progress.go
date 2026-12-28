@@ -13,6 +13,7 @@ import (
 // Keep the exclusive lock for the entire paced turn, including the quiet
 // period. Readers and rejected callers must never wait on that lock.
 type pacedBatches struct {
+	seat    *gateway.Seat // Nil for local agents.
 	gate    sync.Mutex
 	current atomic.Pointer[batchProgress]
 	late    atomic.Pointer[lateReply]

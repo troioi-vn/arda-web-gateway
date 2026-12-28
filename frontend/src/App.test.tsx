@@ -174,4 +174,49 @@ describe("Arda terminal", () => {
     Socket.current.emit("queue.send_failed", { queue_depth: 0, queue_max: 20 });
     expect(screen.getByRole("alert")).toHaveTextContent("Не удалось отправить");
   });
+
+  const until = "2026-12-28T14:00:00Z";
+  const status = (copilot?: string, copilot_until?: string) =>
+    Socket.current.emit("session.status", { connected: false, queue_depth: 0, queue_max: 20, copilot, copilot_until });
+
+  it("hides copilots when the gateway has none", () => {
+    status();
+    expect(screen.queryByText("Подключить копайлота")).not.toBeInTheDocument();
+  });
+
+  it("shows a copilot link once and takes it back", async () => {
+    const user = userEvent.setup();
+    const url = "https://arda.example/copilot#secret";
+    fetchMock.mockImplementation(async (path: string) =>
+      Response.json({ data: path.endsWith("link") ? { url, expires_at: until } : { revoked: true } }),
+    );
+    status("none");
+    await user.click(screen.getByText("Подключить копайлота"));
+    expect(fetchMock).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Получить ссылку"));
+    status("waiting", until);
+    expect(screen.getByLabelText("Ссылка для агента")).toHaveValue(url);
+    await user.click(screen.getByText("Скопировать"));
+    expect(await navigator.clipboard.readText()).toBe(url);
+    status("connected", until);
+    expect(screen.getByText(/На связи, действует до/)).toBeInTheDocument();
+    await user.click(screen.getByText("Отключить копайлота"));
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/v0/copilot/revoke", expect.anything());
+    status("none");
+    expect(screen.queryByLabelText("Ссылка для агента")).not.toBeInTheDocument();
+    expect(screen.getByText("Получить ссылку")).toBeInTheDocument();
+  });
+
+  it("does not show a link that another tab has replaced", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async () =>
+      Response.json({ data: { url: "https://arda.example/copilot#old", expires_at: until } }),
+    );
+    status("none");
+    await user.click(screen.getByText("Подключить копайлота"));
+    await user.click(screen.getByText("Получить ссылку"));
+    status("waiting", "2026-12-28T14:05:00Z");
+    expect(screen.queryByLabelText("Ссылка для агента")).not.toBeInTheDocument();
+    expect(screen.getByText("Новая ссылка")).toBeInTheDocument();
+  });
 });

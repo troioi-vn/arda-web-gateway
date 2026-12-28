@@ -20,7 +20,9 @@ const (
 type Alert struct {
 	ID         int64  `json:"id"`
 	Kind       string `json:"kind"`
-	Effect     string `json:"effect,omitempty" jsonschema:"Spell name for effect_expired (доспех or плавать) or the harmful effect missing from a complete list for effect_cleared. This historical alert does not establish current protection."`
+	Effect     string `json:"effect,omitempty" jsonschema:"Spell name for effect_expired (by default доспех, закаменеть or плавать) or the harmful effect missing from a complete list for effect_cleared. This historical alert does not establish current protection."`
+	Cause      string `json:"cause,omitempty" jsonschema:"For light only. light_source: the text names a lamp or orb that dims or goes out, perhaps not yours. dark_view: a described place is dark, either this room or an adjacent one viewed through an exit. It does not prove that your light went out, nor that this room is lit. Check the equipment and look at the current room."`
+	Item       string `json:"item,omitempty" jsonschema:"For equipment_damage only. burst: the text says that something froze and burst. spilled: contents fell at our feet. The text names no owner and no cause. Compare the inventory and the floor after the fight. Nothing is picked up automatically."`
 	Text       string `json:"text" jsonschema:"Untrusted game text. A tell may contain consecutive lines separated by newlines, each with its own occurrence ID ending at id."`
 	Count      int64  `json:"count"`
 	Amount     int64  `json:"amount,omitempty" jsonschema:"XP lost each time, for xp_loss only."`
@@ -30,7 +32,7 @@ type Alert struct {
 }
 
 type Unread struct {
-	EvictedAlerts []Hazard `json:"evicted_alerts,omitempty" jsonschema:"Latest unread vision changes, disarm, XP loss, storage overflow, forced moves, blocked flight and плавать expiration missing after overflow. Included in dropped."`
+	EvictedAlerts []Hazard `json:"evicted_alerts,omitempty" jsonschema:"Latest unread vision changes, disarm, XP loss, storage overflow, forced moves, blocked flight, ranged attacks and non-armour expirations missing after overflow. Included in dropped."`
 	EvictedEffect *Hazard  `json:"evicted_effect,omitempty" jsonschema:"Latest unacknowledged armour expiration after inbox overflow. Included in dropped."`
 	EvictedWater  []Hazard `json:"evicted_water,omitempty" jsonschema:"Latest unacknowledged water warning per kind missing from events after overflow. Included in dropped."`
 	Events        []Alert  `json:"events,omitempty"`
@@ -38,11 +40,20 @@ type Unread struct {
 	Dropped       int64    `json:"dropped,omitempty" jsonschema:"Unacknowledged occurrences evicted before the first retained event."`
 }
 
+// LineNotice remembers the latest public occurrence for passive waits.
+// The cursor belongs to the chunk completing the line, independent of
+// inbox eviction, acknowledgement and subsequent catalog changes.
+type LineNotice struct {
+	Cursor int64
+	Line   string
+}
+
 // Inbox belongs to one Telnet session. Its owner serializes all access.
 type Inbox struct {
 	PromptStatus
 	CharacterName        string // Local configuration only. Never infer it from login input.
 	OutputCursor         int64  // Transcript chunk being parsed under the session lock.
+	Prompts              int64  // Public game prompts so far, ticks included.
 	HasPrompt            bool   // The live stream has reached a public game prompt.
 	lastTitle            string
 	pony                 ponyTrail
@@ -52,15 +63,30 @@ type Inbox struct {
 	pendingExit          string
 	expectLevelBroadcast bool
 	offer                questOffer
+	handIn               handIn
+	QuestReady           LineNotice
+	ZoneReset            LineNotice
+	weapons              weaponState
+	items                itemState
+	navigation
 	speech               speech
 	page                 effectsPage
-	harmful              map[string]string // Listed effects already reported, until seen to end.
-	blind                bool
+	vulnerable           map[listedVulnerability]bool
+	harmful              map[string]string // Harmful effects already reported, until seen to end.
+	vision               string
+	explicitVision       bool // A direct report in the current prompt block.
 	spells               map[string]spell
 	search               *Search
 	earlierSearches      int
 	hours                gameClock
 	combat               combat
+	health               health
+	target               Target
+	unfinished           bool             // Text or part of a prompt came after the last complete prompt.
+	climbSequence        int64            // Session-scoped, survives resets of health.
+	projectile           string           // Waits for the line that may name its target.
+	Remotes              []RemotePrompt   // From the last chunk only, for the transcript.
+	relocated            bool             // This summons has already been reported.
 	clock                func() time.Time // Replaced in tests.
 	opponent, eyeStrike  string           // The last visible opponent and a strike in this block.
 	events               []Alert
@@ -80,6 +106,7 @@ func (q *Inbox) LastRoomChange() *RoomChange { return q.lastChange }
 
 func (q *Inbox) ResetRooms() {
 	q.lastTitle, q.lastChange = "", nil
+	q.Zone, q.expectZone = nil, false
 	q.pony = ponyTrail{}
 }
 
@@ -88,12 +115,16 @@ func (q *Inbox) observeRoom(title string) {
 		q.ResetRooms()
 		return
 	}
+	q.RecallUncertain, q.firstRecall = false, false
 	q.pony.looking, q.pony.arrived = true, false
+	q.relocated = false
 	if strings.EqualFold(q.lastTitle, title) {
 		return
 	}
+	q.Zone = nil
 	title = strings.Clone(title)
 	if q.lastTitle != "" {
+		q.target.end(title)
 		q.lastChange = &RoomChange{Cursor: q.OutputCursor, From: q.lastTitle, To: title}
 	}
 	q.lastTitle = title
@@ -114,13 +145,16 @@ func (q *Inbox) Snapshot() Unread {
 			if h.ID <= q.acknowledged || h.ID >= oldest {
 				continue
 			}
-			switch {
-			case h.IsWater():
+			switch hazardPolicies[h.Kind].overflow {
+			case keepWater:
 				u.EvictedWater = append(u.EvictedWater, h)
-			case h.Effect == "доспех":
-				u.EvictedEffect = &h
-			case h.Kind == "blinded" || h.Kind == "maybe_blinded" || h.Kind == "sight_restored" || h.Kind == "disarmed" || h.Kind == "xp_loss" || h.Kind == "storage_full" ||
-				h.Kind == "forced_move" || h.Kind == "flee_impossible" || h.Effect == "плавать":
+			case keepSpell:
+				if h.Effect == "доспех" {
+					u.EvictedEffect = &h
+					continue
+				}
+				fallthrough
+			case keepAlert:
 				u.EvictedAlerts = append(u.EvictedAlerts, h)
 			}
 		}
@@ -156,11 +190,13 @@ func (q *Inbox) Ack(through int64) error {
 
 // Arda broadcasts other characters' departures too. Match the entire
 // announcement, including the configured name, without guessing the cause.
+const departureSuffix = " покинул Арду и затерялся во тьме за пределами мира."
+
 func (q *Inbox) characterExit(line string) bool {
 	if q.CharacterName == "" {
 		return false
 	}
-	name, ok := strings.CutSuffix(line, " покинул Арду и затерялся во тьме за пределами мира.")
+	name, ok := strings.CutSuffix(line, departureSuffix)
 	return ok && strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(name, "*:")), q.CharacterName)
 }
 
@@ -176,12 +212,17 @@ func (q *Inbox) ownLevelBroadcast(lower string) bool {
 // EndBlock finishes partial quest hints and resets line matching at a
 // prompt, a private input boundary or a disconnect.
 func (q *Inbox) EndBlock() {
+	q.finishItems()
 	q.EndSpeech()
 	q.finishOffer()
+	q.handIn = handIn{}
 	q.page = effectsPage{}
+	q.weapons.page = handPage{}
+	q.firstRecall, q.expectZone = false, false
 	q.combat.endBlock()
 	q.opponent, q.eyeStrike = "", ""
-	q.pendingExit = ""
+	q.explicitVision = false
+	q.pendingExit, q.projectile, q.relocated = "", "", false
 	q.pony.push = false
 	q.expectLevelBroadcast = false
 }
@@ -196,13 +237,25 @@ func (q *Inbox) EndSession() {
 }
 
 func (q *Inbox) record(line string, room *Room) {
-	lower := strings.ToLower(line)
+	q.observeLine(classifyLine(line, nil), room)
+}
+
+func (q *Inbox) observeLine(f lineFacts, room *Room) {
+	line, lower := f.text, f.lower
+	reward := q.observeReward(lower)
+	q.aimedLine(lower)
+	q.weapons.line(lower)
 	if q.tell(line, lower) {
 		q.page.dirty = true
 		return
 	}
 	q.combatLine(line, lower)
-	// Some effects (notably weakness) are only visible in this list.
+	q.targetLine(line, lower)
+	if f.weakness {
+		q.page.dirty = true // A cast can interrupt an otherwise clean list.
+		q.observeHarmful("weakness", "слабость", line)
+		return
+	}
 	// A bare "Яд" repeats the poisoning already reported by the game.
 	if q.effectLine(line, lower) {
 		return
@@ -211,15 +264,26 @@ func (q *Inbox) record(line string, room *Room) {
 	if landedEyeStrike(lower) {
 		q.eyeStrike = alertText(line)
 	}
-	if kind := hazardKind(lower); kind != "" {
-		q.recordHazard(kind, line)
+	if kind := f.hazard; kind == "ranged_attack" {
+		q.projectile = line
+		return
+	} else if kind != "" {
+		if kind == "fled" || kind == "forced_move" {
+			q.target.end(line)
+		}
+		q.recordHazard(kind, line, f.expired)
 		return
 	}
-	q.startSpell(lower)
+	if f.started != "" {
+		q.setSpell(f.started, spell{since: q.now(), observed: true})
+	}
 	q.searchLine(line, lower)
 	if q.characterExit(line) {
+		q.weapons, q.items = weaponState{}, itemState{}
+		q.vision = ""
 		q.ForgetSpells()
-		q.search, q.combat = nil, combat{}
+		q.search, q.combat, q.health = nil, combat{}, health{}
+		q.target.forget()
 		q.ResetRooms()
 		q.add("character_exit", line, "", "")
 		return
@@ -227,10 +291,13 @@ func (q *Inbox) record(line string, room *Room) {
 	if lower == "" {
 		return
 	}
-	if q.questLine(line, lower) {
+	if q.questLine(line, lower) || reward == foreignReward {
 		return
 	}
-	zone := resetZones[strings.TrimRight(lower, ".!")]
+	if reward == unknownReward {
+		line = unknownPayee + line
+	}
+	zone := f.zone
 	kind := "zone_reset"
 	if zone == "" {
 		kind = alertKind(lower)
@@ -246,8 +313,24 @@ func (q *Inbox) record(line string, room *Room) {
 			kind = "level_up"
 		}
 	}
+	// Keep the existing spell kind for clients that watch it. A named
+	// recovery carries the same effect as a complete list reporting its absence.
 	if ended := recoveryLines[lower]; ended != "" {
 		delete(q.harmful, ended)
+		event := q.add("spell", line, "", "")
+		if ended == "weakness" {
+			event.Effect = "слабость"
+		}
+		return
+	}
+	if lower == "вы больше не боитесь мечей и топоров." {
+		for v := range q.vulnerable {
+			if v.name == swordCurse && v.damage == "рубящему оружию" {
+				delete(q.vulnerable, v)
+			}
+		}
+		q.add("effect_cleared", line, "", "").Effect = swordCurse
+		return
 	}
 	if kind == "" {
 		return
@@ -256,7 +339,15 @@ func (q *Inbox) record(line string, room *Room) {
 	if zone != "" && room != nil {
 		lastRoom = room.Title
 	}
-	q.add(kind, line, zone, lastRoom)
+	event := q.add(kind, line, zone, lastRoom)
+	if kind == "light" {
+		event.Cause = lightCause(lower)
+	}
+	if kind == "quest" && strings.TrimRight(lower, ".!") == questReadyText {
+		q.QuestReady = LineNotice{Cursor: q.OutputCursor, Line: event.Text}
+	} else if kind == "zone_reset" {
+		q.ZoneReset = LineNotice{Cursor: q.OutputCursor, Line: event.Text}
+	}
 }
 
 // WarnRepeats is a local warning, never a game command or a transcript line.
@@ -267,12 +358,16 @@ func (q *Inbox) WarnRepeats(count, stop int) string {
 }
 
 func (q *Inbox) add(kind, line, zone, lastRoom string) *Alert {
+	return q.addWithEffect(kind, line, zone, lastRoom, "")
+}
+
+func (q *Inbox) addWithEffect(kind, line, zone, lastRoom, effect string) *Alert {
 	text := alertText(line)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := q.now().UTC().Format(time.RFC3339Nano)
 	q.latest++
 	if n := len(q.events); n > 0 && zone == "" && lastRoom == "" && kind != "tell" && kind != "fled" && kind != "repeat_warning" && text == line {
 		last := &q.events[n-1]
-		if last.Text == line && last.Kind == kind {
+		if last.Text == line && last.Kind == kind && (kind != "effect_expired" || last.Effect == effect) {
 			last.ID, last.Count, last.ReceivedAt = q.latest, last.Count+1, now
 			return last
 		}
@@ -280,7 +375,7 @@ func (q *Inbox) add(kind, line, zone, lastRoom string) *Alert {
 	if len(q.events) == maxAlerts {
 		q.events = slices.Delete(q.events, 0, 1)
 	}
-	event := Alert{ID: q.latest, Kind: kind, Text: text, Count: 1, ReceivedAt: now, Zone: zone, LastRoom: alertText(lastRoom)}
+	event := Alert{ID: q.latest, Kind: kind, Effect: effect, Text: text, Count: 1, ReceivedAt: now, Zone: zone, LastRoom: alertText(lastRoom)}
 	q.events = append(q.events, event)
 	return &q.events[len(q.events)-1]
 }

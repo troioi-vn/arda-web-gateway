@@ -1,0 +1,377 @@
+{
+  "arda_ack": "40aaadc94eac9446caeef003ff03ef7ec3bb2ae8b70fac78c67e81212c3b9d24",
+  "arda_connect": "cf3d19f47b53265fdc5d4a5eaa85430576fe49d52aef7a9ef7b8768f730d53e4",
+  "arda_disconnect": "057e2789a66eabe4a2ca1b80c207a1a12af51f13466390341b165dae3271f89f",
+  "arda_read": "f14397f51dabed9665b4ff4f837a63e95eb748d41375ca403c1a6b6fca8350ce",
+  "arda_send": "21e788d7194bd1bac4c232b679ca62018cdd5709d818fa6730251dd3cbce8ffc",
+  "matched": {
+    "connected": true,
+    "cursor": 6,
+    "last_activity_at": "\u003ctimestamp\u003e",
+    "last_room_change": {
+      "cursor": 5,
+      "from": "Зал.",
+      "to": "Поле."
+    },
+    "private_input": false,
+    "prompt_count": 1,
+    "queue_depth": 0,
+    "queue_max": 20,
+    "recall_risk": {
+      "phase": "unclear",
+      "seconds_ago": 0
+    },
+    "repeat_count": 1,
+    "reply_outcome": "room_shown",
+    "reply_status": "matched",
+    "session_id": "\u003csession_id\u003e",
+    "state": {
+      "location": "Поле.",
+      "position": "standing",
+      "prompt": {
+        "exp": 100,
+        "hp_current": 102,
+        "hp_max": 126,
+        "ma_current": 100,
+        "ma_max": 100,
+        "mv_current": 80,
+        "mv_max": 140
+      },
+      "room": {
+        "contents": [],
+        "exits": [
+          {
+            "closed": false,
+            "direction": "север"
+          }
+        ],
+        "partial": false,
+        "seen_at": "\u003ctimestamp\u003e",
+        "stale": false,
+        "title": "Поле."
+      },
+      "updated_at": "\u003ctimestamp\u003e"
+    },
+    "text": "Поле.\nВыходы: север.\n\n\u003c102/126зд 100/100ма 80/140дв 100оп\u003e ",
+    "timed_out": false,
+    "truncated": false,
+    "unread": {
+      "events": [
+        {
+          "count": 1,
+          "id": 1,
+          "kind": "blinded",
+          "received_at": "\u003ctimestamp\u003e",
+          "text": "Вы ослепли!"
+        }
+      ],
+      "through": 1
+    },
+    "water_ack": 0
+  },
+  "pending": {
+    "connected": true,
+    "cursor": 5,
+    "last_activity_at": "\u003ctimestamp\u003e",
+    "last_room_change": {
+      "cursor": 5,
+      "from": "Зал.",
+      "to": "Поле."
+    },
+    "private_input": false,
+    "prompt_count": 0,
+    "queue_depth": 0,
+    "queue_max": 20,
+    "recall_risk": {
+      "phase": "unclear",
+      "seconds_ago": 0
+    },
+    "repeat_count": 1,
+    "reply_status": "pending",
+    "session_id": "\u003csession_id\u003e",
+    "state": {
+      "location": "Поле.",
+      "position": "standing",
+      "prompt": {
+        "exp": 100,
+        "hp_current": 102,
+        "hp_max": 126,
+        "ma_current": 100,
+        "ma_max": 100,
+        "mv_current": 80,
+        "mv_max": 140
+      },
+      "room": {
+        "contents": [],
+        "exits": [
+          {
+            "closed": false,
+            "direction": "север"
+          }
+        ],
+        "partial": true,
+        "seen_at": "\u003ctimestamp\u003e",
+        "stale": false,
+        "title": "Поле."
+      },
+      "updated_at": "\u003ctimestamp\u003e"
+    },
+    "text": "Поле.\nВыходы: север.\n",
+    "timed_out": false,
+    "truncated": false,
+    "unread": {
+      "events": [
+        {
+          "count": 1,
+          "id": 1,
+          "kind": "blinded",
+          "received_at": "\u003ctimestamp\u003e",
+          "text": "Вы ослепли!"
+        }
+      ],
+      "through": 1
+    },
+    "water_ack": 0
+  },
+  "stop": {
+    "batch": {
+      "completed": false,
+      "detail": "Вы ослепли!",
+      "dropped": [
+        "север"
+      ],
+      "reasons": [
+        "blinded"
+      ],
+      "reply_pending": false,
+      "sent": [
+        "юг"
+      ]
+    },
+    "connected": true,
+    "cursor": 3,
+    "danger": {
+      "hp_current": 94,
+      "hp_max": 126,
+      "kind": "fight",
+      "opponent": "Волк",
+      "seconds_ago": 0
+    },
+    "last_activity_at": "\u003ctimestamp\u003e",
+    "private_input": false,
+    "prompt_count": 1,
+    "queue_depth": 0,
+    "queue_max": 20,
+    "queued": 1,
+    "recall_risk": {
+      "phase": "fighting",
+      "seconds_ago": 0
+    },
+    "repeat_count": 1,
+    "session_id": "\u003csession_id\u003e",
+    "state": {
+      "fight": {
+        "condition": "ранен",
+        "opponent": "Волк"
+      },
+      "location": "Зал.",
+      "position": "fighting",
+      "prompt": {
+        "exp": 100,
+        "hp_current": 94,
+        "hp_max": 126,
+        "ma_current": 100,
+        "ma_max": 100,
+        "mv_current": 79,
+        "mv_max": 140
+      },
+      "room": {
+        "contents": [],
+        "exits": [
+          {
+            "closed": false,
+            "direction": "юг"
+          }
+        ],
+        "partial": false,
+        "seen_at": "\u003ctimestamp\u003e",
+        "stale": true,
+        "stale_reason": "movement_command",
+        "title": "Зал."
+      },
+      "updated_at": "\u003ctimestamp\u003e"
+    },
+    "text": "Вы ослепли!\n\u003c94/126зд 100/100ма 79/140дв 100оп Волк:ранен\u003e ",
+    "timed_out": false,
+    "truncated": false,
+    "unread": {
+      "events": [
+        {
+          "count": 1,
+          "id": 1,
+          "kind": "blinded",
+          "received_at": "\u003ctimestamp\u003e",
+          "text": "Вы ослепли!"
+        }
+      ],
+      "through": 1
+    },
+    "water_ack": 0
+  },
+  "timeout": {
+    "batch": {
+      "completed": false,
+      "dropped": [],
+      "read_after": 4,
+      "reasons": [
+        "wait_expired"
+      ],
+      "reply_pending": true,
+      "reply_token": "\u003creply_token\u003e",
+      "sent": [
+        "смотреть"
+      ],
+      "timing": {
+        "await_ms": 0,
+        "before_send_ms": 0,
+        "phase": "no_prompt",
+        "prior_ms": 0,
+        "step": 1
+      }
+    },
+    "connected": true,
+    "cursor": 5,
+    "last_activity_at": "\u003ctimestamp\u003e",
+    "private_input": false,
+    "prompt_count": 0,
+    "queue_depth": 0,
+    "queue_max": 20,
+    "queued": 1,
+    "recall_risk": {
+      "phase": "unclear",
+      "seconds_ago": 0
+    },
+    "repeat_count": 1,
+    "session_id": "\u003csession_id\u003e",
+    "state": {
+      "location": "Поле.",
+      "position": "standing",
+      "prompt": {
+        "exp": 100,
+        "hp_current": 102,
+        "hp_max": 126,
+        "ma_current": 100,
+        "ma_max": 100,
+        "mv_current": 80,
+        "mv_max": 140
+      },
+      "room": {
+        "contents": [],
+        "exits": [
+          {
+            "closed": false,
+            "direction": "север"
+          }
+        ],
+        "partial": true,
+        "seen_at": "\u003ctimestamp\u003e",
+        "stale": false,
+        "title": "Поле."
+      },
+      "updated_at": "\u003ctimestamp\u003e"
+    },
+    "text": "Поле.\nВыходы: север.\n",
+    "timed_out": true,
+    "truncated": false,
+    "unread": {
+      "events": [
+        {
+          "count": 1,
+          "id": 1,
+          "kind": "blinded",
+          "received_at": "\u003ctimestamp\u003e",
+          "text": "Вы ослепли!"
+        }
+      ],
+      "through": 1
+    },
+    "water_ack": 0
+  },
+  "wake": {
+    "connected": true,
+    "cursor": 3,
+    "danger": {
+      "hp_current": 94,
+      "hp_max": 126,
+      "kind": "fight",
+      "opponent": "Волк",
+      "seconds_ago": 0
+    },
+    "last_activity_at": "\u003ctimestamp\u003e",
+    "private_input": false,
+    "prompt_count": 1,
+    "queue_depth": 0,
+    "queue_max": 20,
+    "recall_risk": {
+      "phase": "fighting",
+      "seconds_ago": 0
+    },
+    "repeat_count": 1,
+    "session_id": "\u003csession_id\u003e",
+    "state": {
+      "fight": {
+        "condition": "ранен",
+        "opponent": "Волк"
+      },
+      "location": "Зал.",
+      "position": "fighting",
+      "prompt": {
+        "exp": 100,
+        "hp_current": 94,
+        "hp_max": 126,
+        "ma_current": 100,
+        "ma_max": 100,
+        "mv_current": 79,
+        "mv_max": 140
+      },
+      "room": {
+        "contents": [],
+        "exits": [
+          {
+            "closed": false,
+            "direction": "юг"
+          }
+        ],
+        "partial": false,
+        "seen_at": "\u003ctimestamp\u003e",
+        "stale": true,
+        "stale_reason": "movement_command",
+        "title": "Зал."
+      },
+      "updated_at": "\u003ctimestamp\u003e"
+    },
+    "text": "Вы ослепли!\n\u003c94/126зд 100/100ма 79/140дв 100оп Волк:ранен\u003e ",
+    "timed_out": false,
+    "truncated": false,
+    "unread": {
+      "events": [
+        {
+          "count": 1,
+          "id": 1,
+          "kind": "blinded",
+          "received_at": "\u003ctimestamp\u003e",
+          "text": "Вы ослепли!"
+        }
+      ],
+      "through": 1
+    },
+    "wake": {
+      "already_true": false,
+      "detail": "Вы ослепли!",
+      "reasons": [
+        "blinded"
+      ]
+    },
+    "water_ack": 0
+  }
+}

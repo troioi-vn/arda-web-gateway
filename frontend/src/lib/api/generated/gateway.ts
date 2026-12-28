@@ -14,6 +14,8 @@ import type {
   SessionAlreadyConnectedErrorResponse,
   SessionConnectRequest,
   SessionNotConnectedErrorResponse,
+  SuccessCopilotLinkResponse,
+  SuccessCopilotRevokeResponse,
   SuccessEnqueueResponse,
   SuccessHealthResponse,
   SuccessSessionStatusResponse,
@@ -33,7 +35,7 @@ export type HTTPStatusCode5xx = 500 | 501 | 502 | 503 | 504 | 505 | 507 | 511;
 export type HTTPStatusCodes = HTTPStatusCode1xx | HTTPStatusCode2xx | HTTPStatusCode3xx | HTTPStatusCode4xx | HTTPStatusCode5xx;
 
 /**
- * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. On public HTTPS deployments, GET / issues a Secure, HttpOnly, SameSite=Lax __Host-arda session cookie. The terminal, session and command endpoints use that cookie to select an isolated browser session. Upgrades and POSTs require the configured Origin. Keep the socket open to use the session endpoints. The last tab may rejoin within 90 seconds. State and suggestion endpoints are local only. First message is `session.status` with recent output in text. Later status events update metadata only.
+ * Performs HTTP Upgrade to WebSocket. Runtime events carry session lifecycle and terminal output payloads using schemas under `components.schemas`. On public HTTPS deployments, GET / issues a Secure, HttpOnly, SameSite=Lax __Host-arda session cookie. The terminal, session and command endpoints use that cookie to select an isolated browser session. Upgrades and POSTs require the configured Origin. Keep the socket open to use the session endpoints. The last tab may rejoin within 90 seconds, or up to 10 minutes while a copilot keeps calling. State and suggestion endpoints are local only. First message is `session.status` with recent output in text. Later status events update metadata only.
 
  * @summary Upgrade to terminal WebSocket stream
  */
@@ -253,6 +255,118 @@ export const postSessionDisconnect = async ( options?: RequestInit): Promise<pos
 
   const data: postSessionDisconnectResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as postSessionDisconnectResponse
+}
+
+
+
+/**
+ * Public deployments only, 404 when APP_PUBLIC_COPILOT=0. Requires the browser cookie, the configured Origin and an open terminal socket. A new link revokes the previous one. The key follows # in the url, so no server or proxy receives it in a request line. It is shown once. The agent sends it to /mcp as a bearer token.
+
+ * @summary Issue a key that lets one agent share this browser session
+ */
+export type postCopilotLinkResponse200 = {
+  data: SuccessCopilotLinkResponse
+  status: 200
+}
+
+export type postCopilotLinkResponse403 = {
+  data: void
+  status: 403
+}
+
+export type postCopilotLinkResponse409 = {
+  data: SessionNotConnectedErrorResponse
+  status: 409
+}
+
+export type postCopilotLinkResponseSuccess = (postCopilotLinkResponse200) & {
+  headers: Headers;
+};
+export type postCopilotLinkResponseError = (postCopilotLinkResponse403 | postCopilotLinkResponse409) & {
+  headers: Headers;
+};
+
+export type postCopilotLinkResponse = (postCopilotLinkResponseSuccess | postCopilotLinkResponseError)
+
+export const getPostCopilotLinkUrl = () => {
+
+
+
+
+  return `/api/v0/copilot/link`
+}
+
+export const postCopilotLink = async ( options?: RequestInit): Promise<postCopilotLinkResponse> => {
+
+  const res = await fetch(getPostCopilotLinkUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: postCopilotLinkResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as postCopilotLinkResponse
+}
+
+
+
+/**
+ * Same access rules as /api/v0/copilot/link. Succeeds even without an active link. The game connection and the player's own queued lines stay.
+
+ * @summary Disconnect the agent and drop its unsent lines
+ */
+export type postCopilotRevokeResponse200 = {
+  data: SuccessCopilotRevokeResponse
+  status: 200
+}
+
+export type postCopilotRevokeResponse403 = {
+  data: void
+  status: 403
+}
+
+export type postCopilotRevokeResponse409 = {
+  data: SessionNotConnectedErrorResponse
+  status: 409
+}
+
+export type postCopilotRevokeResponseSuccess = (postCopilotRevokeResponse200) & {
+  headers: Headers;
+};
+export type postCopilotRevokeResponseError = (postCopilotRevokeResponse403 | postCopilotRevokeResponse409) & {
+  headers: Headers;
+};
+
+export type postCopilotRevokeResponse = (postCopilotRevokeResponseSuccess | postCopilotRevokeResponseError)
+
+export const getPostCopilotRevokeUrl = () => {
+
+
+
+
+  return `/api/v0/copilot/revoke`
+}
+
+export const postCopilotRevoke = async ( options?: RequestInit): Promise<postCopilotRevokeResponse> => {
+
+  const res = await fetch(getPostCopilotRevokeUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: postCopilotRevokeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as postCopilotRevokeResponse
 }
 
 

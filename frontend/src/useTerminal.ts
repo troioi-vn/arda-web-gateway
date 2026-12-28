@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { TerminalEvent } from "./lib/api/generated/model";
+import type { CopilotState, TerminalEvent } from "./lib/api/generated/model";
 
 export const clean = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 const limit = 64000;
@@ -12,6 +12,9 @@ export function useTerminal() {
   const [output, setOutput] = useState("");
   const [error, setError] = useState("");
   const [privateInput, setPrivateInput] = useState(false);
+  // Undefined when this gateway offers no copilots.
+  const [copilot, setCopilot] = useState<CopilotState>();
+  const [copilotUntil, setCopilotUntil] = useState("");
 
   function append(text: string) {
     setOutput((old) => (old + text).slice(-limit));
@@ -55,6 +58,8 @@ export function useTerminal() {
           setReady(true);
           setConnected(event.connected);
           setSession(event.session_id);
+          setCopilot(event.copilot);
+          setCopilotUntil(event.copilot_until ?? "");
           setPrivateInput(event.event === "session.status" && !!event.private_input);
         }
         switch (event.event) {
@@ -94,5 +99,5 @@ export function useTerminal() {
     };
   }, []);
 
-  return { ready, connected, queue, session, output, error, setError, append, privateInput };
+  return { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil };
 }

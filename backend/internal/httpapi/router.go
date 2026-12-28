@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
 	"github.com/athanasius/arda-web-gateway/backend/internal/config"
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
@@ -46,6 +47,10 @@ type suggestionProvider interface {
 }
 
 func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+	return NewRouterWithCatalog(cfg, logger, nil)
+}
+
+func NewRouterWithCatalog(cfg config.Config, logger *slog.Logger, rules *catalog.Store) http.Handler {
 	if cfg.QueueSendInterval <= 0 {
 		cfg.QueueSendInterval = 500 * time.Millisecond
 	}
@@ -53,25 +58,19 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 		cfg.QueueMaxDepth = 20
 	}
 	if cfg.PublicOrigin != "" {
-		return newPublicRouter(cfg, logger, 90*time.Second)
+		return newPublicRouter(cfg, logger, defaultLimits)
 	}
 
 	metrics := gateway.NewMetrics()
 	stateService := state.NewService(cfg.SQLitePath, logger)
 	suggestionClient := suggestions.NewOpenRouterClient(cfg.OpenRouterBaseURL, cfg.OpenRouterModel, cfg.OpenRouterAPIKey, cfg.OpenRouterTimeout)
 	suggestionService := suggestions.NewService(logger, suggestionClient, stateService, cfg.SuggestDebounce, cfg.SuggestRecentLines)
-	manager := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID, text string, inbox *state.Inbox) {
-		if inbox != nil {
-			inbox.CharacterName = cfg.CharacterName
-		}
-		if err := stateService.Ingest(sessionID, text, inbox); err != nil {
-			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
-		}
+	manager := newParsingManager(cfg, logger, metrics, stateService, func(sessionID, text string) {
 		if cfg.EnableSuggestions && cfg.OpenRouterAPIKey != "" {
 			suggestionService.IngestTerminal(sessionID, text)
 		}
 	})
-	manager.OnAction = stateService.NoteAction
+	manager.Catalog = rules
 	r := &Router{
 		cfg:         cfg,
 		logger:      logger,
@@ -91,13 +90,30 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /api/v0/commands/enqueue", r.handleEnqueueCommand)
 	mux.HandleFunc("GET /api/v0/ws/terminal", r.handleTerminalWS)
 	mux.HandleFunc("GET /metrics", r.handleMetrics)
-	mux.Handle("/mcp", newMCPHandler(cfg, manager, stateService))
+	mux.Handle("/mcp", newMCPHandler(cfg, manager, stateService, nil))
 	if cfg.StaticDir != "" {
 		files := http.FileServer(http.Dir(cfg.StaticDir))
 		mux.Handle("GET /{$}", files)
 		mux.Handle("GET /assets/", files)
 	}
 	return withRequestLogging(r.logger, r.nextRequestID, localOnly(mux))
+}
+
+// newParsingManager connects a manager to the state parser, which MCP needs.
+func newParsingManager(cfg config.Config, logger *slog.Logger, metrics *gateway.Metrics, states *state.Service, onText func(sessionID, text string)) *gateway.Manager {
+	m := gateway.NewManager(cfg.QueueSendInterval, cfg.QueueMaxDepth, logger, metrics, nil, func(sessionID string, chunk gateway.Chunk, inbox *state.Inbox) {
+		if inbox != nil {
+			inbox.CharacterName = cfg.CharacterName
+		}
+		if err := states.IngestWithCatalog(sessionID, chunk.Text, inbox, chunk.Rules); err != nil {
+			logger.Warn("state ingest failed", "session_id", sessionID, "error", err.Error())
+		}
+		if onText != nil {
+			onText(sessionID, chunk.Text)
+		}
+	})
+	m.OnAction, m.OnAsk = states.NoteAction, states.NoteAsk
+	return m
 }
 
 func (r *Router) nextRequestID() string {

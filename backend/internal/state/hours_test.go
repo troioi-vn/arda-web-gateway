@@ -70,6 +70,31 @@ func TestSpellHoursLeft(t *testing.T) {
 			}
 		})
 	}
+	// The live table pads names to 22 characters. A copied row can lose that.
+	const stoneEnd = "Ваша кожа перестала быть твердой, как камень.\n"
+	for _, row := range []string{
+		"|  19 |   457 | закаменеть             понижает класс доспехов на 40.\n",
+		"| 19 | 457 | закаменеть понижает класс доспехов на 40.\n",
+		"|  19 |   457 | закаменеть         изменЯет армор класс на -40.\n",
+	} {
+		page := effectsHeading + "\n|часов|раундов|\n|   8 |   200 | доспех                 понижает класс доспехов на 20.\n" + row
+		for split := range len(page) {
+			q, p, now := liveInbox()
+			p.Feed(page[:split])
+			p.Feed(page[split:] + clockPrompt(21))
+			*now = now.Add(time.Minute)
+			p.Feed(clockPrompt(22))
+			s := q.Spells()
+			if len(s) != 2 || s[0].HoursLeft == nil || s[0].HoursLeft.Listed != 8 || s[1].Effect != "закаменеть" || s[1].StartObserved ||
+				s[1].HoursLeft == nil || *s[1].HoursLeft != (SpellHours{Min: 17, Max: 19, Listed: 19, Passed: 1}) {
+				t.Fatal(split, row, s)
+			}
+			p.Feed(stoneEnd + clockPrompt(22) + cleanList + clockPrompt(22))
+			if s := q.Spells(); len(s) != 2 || s[1].Effect != "плавать" || len(kinds(q)) != 1 || kinds(q)[0] != "effect_expired" {
+				t.Fatal(split, s, kinds(q))
+			}
+		}
+	}
 	// Expiry removes the estimate together with the timer.
 	q, p, _ := liveInbox()
 	p.Feed(table(1, "плавать") + clockPrompt(1) + "\nВаше тело отЯжелело...\n" + clockPrompt(2))

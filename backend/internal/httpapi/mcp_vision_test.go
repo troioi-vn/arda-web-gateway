@@ -124,3 +124,95 @@ func TestBlindedAsTheFightEnds(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestCurrentVisionSurvivesReview(t *testing.T) {
+	a := newAgent(t)
+	known := prompt(90, 60, "Бук:ранен")
+	hidden := prompt(90, 60, "Кто-то")
+	calm := prompt(90, 60, "")
+	const strike = "Удар в глаз бука повреждает вас!\n"
+	const cure = "Вы излечились от слепоты.\n"
+	check := func(want string, through int64) {
+		t.Helper()
+		r := a.call("read", args{})
+		if r.Vision != want || r.Unread.Through != through {
+			t.Fatalf("want %s through %d, got %s %+v", want, through, r.Vision, r.Unread)
+		}
+	}
+	ack := func(n int64) { a.call("ack", args{"session_id": a.id, "through": n}) }
+	a.settle(calm + hidden)
+	check("unknown", 0)
+	a.settle(known + "Удар в глаз бука не попадает в вас.\n" + hidden)
+	check("unknown", 0)
+	a.settle(known + cure)
+	check("clear", 1)
+	ack(1) // Before the next prompt, without losing the baseline.
+	a.settle(strike + hidden)
+	check("maybe_blinded", 2)
+	ack(2)
+	a.settle(hidden + calm)
+	check("maybe_blinded", 0)
+	if r := a.call("read", args{"reply_token": "expired"}); r.Vision != "maybe_blinded" || r.ReplyStatus != "unavailable" {
+		t.Fatal(r)
+	}
+	a.upstream.SetResponse("проверка", "")
+	if r := a.call("send", args{"session_id": a.id, "command": "проверка"}); r.Vision != "maybe_blinded" {
+		t.Fatal(r)
+	}
+	if !slices.Equal(a.sent(), []string{"проверка"}) {
+		t.Fatal("unexpected writes")
+	}
+	a.settle(cure + known)
+	check("clear", 3)
+	a.settle(strike + cure + hidden)
+	check("clear", 4) // A prior strike cannot undo a subsequent cure.
+	a.settle(known + strike + hidden + "Вы ослепли!\n")
+	check("blinded", 6)
+	ack(6)
+	a.settle(hidden + calm)
+	check("blinded", 0)
+	a.settle(known)
+	check("clear", 0)
+	a.settle("Вы ослепли!\n" + calm + strings.Repeat("Вам хочется пить!\nВам хочется есть!\n", 20))
+	check("blinded", 47)
+	ack(47)
+	check("blinded", 0)
+	a.settle("Password: ")
+	if r := a.call("read", args{}); !r.PrivateInput || r.Vision != "unknown" {
+		t.Fatal(r)
+	}
+	a.settle("\n" + calm)
+	check("unknown", 0)
+	a.settle(known + strike + hidden)
+	check("maybe_blinded", 48)
+	a.call("disconnect", args{"session_id": a.id})
+	check("unknown", 48)
+	a.upstream.connMu.Lock()
+	a.upstream.conn = nil
+	a.upstream.connMu.Unlock()
+	a.id = a.call("connect", args{}).SessionID
+	a.settle(hidden)
+	check("unknown", 0)
+	if len(a.sent()) != 0 {
+		t.Fatal("unexpected auto action")
+	}
+}
+
+func TestVisionAfterReviewingCureAndStrikeTogether(t *testing.T) {
+	a := newAgent(t)
+	known, hidden := prompt(90, 60, "Бук:ранен"), prompt(85, 60, "Кто-то")
+	const cure = "Вы излечились от слепоты.\n"
+	a.settle(known + cure + known + "Удар в глаз бука повреждает вас!\n" + hidden)
+	r := a.call("read", args{})
+	if r.Vision != "maybe_blinded" || r.Unread.Through != 2 || len(r.Unread.Events) != 2 || r.Unread.Events[0].Kind != "sight_restored" || r.Unread.Events[1].Kind != "maybe_blinded" {
+		t.Fatal(r.Vision, r.Unread)
+	}
+	a.call("ack", args{"session_id": a.id, "through": r.Unread.Through})
+	if r = a.call("read", args{}); r.Vision != "maybe_blinded" || r.Unread.Through != 0 {
+		t.Fatal(r.Vision, r.Unread)
+	}
+	a.settle(cure + known)
+	if r = a.call("read", args{}); r.Vision != "clear" || r.Unread.Through != 3 {
+		t.Fatal(r.Vision, r.Unread)
+	}
+}

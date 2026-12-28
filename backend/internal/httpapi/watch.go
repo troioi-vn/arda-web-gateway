@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/athanasius/arda-web-gateway/backend/internal/gateway"
+	"github.com/athanasius/arda-web-gateway/backend/internal/reply"
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 )
 
@@ -14,50 +15,70 @@ type HazardInput struct {
 	Blinded        bool `json:"blinded,omitempty" jsonschema:"Explicit blindness, or maybe_blinded when an eye strike is followed by a known opponent turning into Кто-то. The reason tells them apart. Unread warnings also wake a cursorless read and block a guarded send, even if sight was later restored."`
 	Disarmed       bool `json:"disarmed,omitempty" jsonschema:"An opponent knocks a weapon out of the character's hands. The game does not say which hand, so check both with экипировка. Unread warnings also wake a cursorless read and block a guarded send, even if the weapon was picked up later."`
 	SightRestored  bool `json:"sight_restored,omitempty" jsonschema:"A new explicit message says the character can see again."`
-	EffectExpired  bool `json:"effect_expired,omitempty" jsonschema:"The доспех or плавать spell expired. An unread expiration also wakes a cursorless read or blocks a guarded batch before its first command."`
+	EffectExpired  bool `json:"effect_expired,omitempty" jsonschema:"A catalogued spell expired (by default доспех, закаменеть or плавать). An unread expiration also wakes a cursorless read or blocks a guarded batch before its first command."`
 	InWater        bool `json:"in_water,omitempty" jsonschema:"Waves drain movement or the rider falls into the water."`
 	Swimming       bool `json:"swimming,omitempty" jsonschema:"The game reports swimming in a direction. The cause is unknown."`
 	XPLoss         bool `json:"xp_loss,omitempty" jsonschema:"The game takes experience away, as for a recall during combat. New lines only. Does not prove that the recall worked. The cost of a flight is part of fled."`
-	ForcedMove     bool `json:"forced_move,omitempty" jsonschema:"The character falls through the ground into an unseen place. state.room has no exits until the next description, so do not follow the old route. New lines only."`
+	ForcedMove     bool `json:"forced_move,omitempty" jsonschema:"The character falls through the ground or is summoned elsewhere. state.room has no exits until the next description, which often follows a summons at once, so do not follow the old route. New lines only."`
 	FleeImpossible bool `json:"flee_impossible,omitempty" jsonschema:"The game says there is nowhere to flee. The fight goes on. New lines only."`
+	RangedAttack   bool `json:"ranged_attack,omitempty" jsonschema:"A projectile such as Острый шип flies in from another room, even if it misses. Not reported when the next line shows it hitting somebody else. Does not mean melee. New lines only."`
 	StorageFull    bool `json:"storage_full,omitempty" jsonschema:"Кладовщик carries an item out because the room holds too many. Text names the item, with one event per item. New lines only. Nothing is picked up automatically."`
+	ItemBroken     bool `json:"item_broken,omitempty" jsonschema:"A line says that something froze and burst, or that contents fell at our feet. The text names no owner and no cause. Different lines of one block are separate events, and detail holds only one. An unread one also wakes a cursorless read. Only new lines stop a guarded send. Nothing is picked up automatically."`
 	Fled           bool `json:"fled,omitempty" jsonschema:"The character flees combat, voluntarily or automatically."`
 }
 
-func (in HazardInput) watches(kind string) bool {
-	switch kind {
-	case "in_water":
-		return in.InWater
-	case "swimming":
-		return in.Swimming
-	case "fled":
-		return in.Fled
-	case "xp_loss":
-		return in.XPLoss
-	case "forced_move":
-		return in.ForcedMove
-	case "flee_impossible":
-		return in.FleeImpossible
-	case "storage_full":
-		return in.StorageFull
-	case "effect_expired":
-		return in.EffectExpired
-	case "blinded", "maybe_blinded":
-		return in.Blinded
-	case "disarmed":
-		return in.Disarmed
-	case "sight_restored":
-		return in.SightRestored
+// Keep the SDK's typed schema at the boundary. All downstream checks use
+// the same selection, including the writer's final veto.
+func (in HazardInput) selected() state.HazardSet {
+	var set state.HazardSet
+	if in.Blinded {
+		set |= state.WatchBlinded
 	}
-	return false
+	if in.Disarmed {
+		set |= state.WatchDisarmed
+	}
+	if in.SightRestored {
+		set |= state.WatchSightRestored
+	}
+	if in.EffectExpired {
+		set |= state.WatchEffectExpired
+	}
+	if in.InWater {
+		set |= state.WatchInWater
+	}
+	if in.Swimming {
+		set |= state.WatchSwimming
+	}
+	if in.XPLoss {
+		set |= state.WatchXPLoss
+	}
+	if in.ForcedMove {
+		set |= state.WatchForcedMove
+	}
+	if in.FleeImpossible {
+		set |= state.WatchFleeImpossible
+	}
+	if in.RangedAttack {
+		set |= state.WatchRangedAttack
+	}
+	if in.StorageFull {
+		set |= state.WatchStorageFull
+	}
+	if in.ItemBroken {
+		set |= state.WatchItemBroken
+	}
+	if in.Fled {
+		set |= state.WatchFled
+	}
+	return set
 }
 
-func (in HazardInput) merge(w *wake, hazards []state.Hazard, after int64) *wake {
+func mergeHazards(set state.HazardSet, w *wake, hazards []state.Hazard, after int64) *wake {
 	for _, h := range hazards {
 		if h.Cursor <= after || w != nil && slices.Contains(w.Reasons, h.Kind) {
 			continue
 		}
-		if in.watches(h.Kind) {
+		if set.Watches(h) {
 			w = w.with(condition{name: h.Kind}, h.Line, false)
 			if h.IsWater() {
 				w.water = append(w.water, waterStop{Kind: h.Kind, ID: h.ID, Cursor: h.Cursor})
@@ -77,7 +98,10 @@ type untilInput struct {
 	MVAtLeast     *int `json:"mv_at_least,omitempty" jsonschema:"Movement has reached this value."`
 	FightStarts   bool `json:"fight_starts,omitempty" jsonschema:"A fight is on."`
 	FightEnds     bool `json:"fight_ends,omitempty" jsonschema:"No fight is on. Cannot be combined with fight_starts."`
-	Incapacitated bool `json:"incapacitated,omitempty" jsonschema:"The character is stunned, unconscious or dies."`
+	Incapacitated bool `json:"incapacitated,omitempty" jsonschema:"HP is at zero or below, or the character is unconscious or dies. A temporary stun with health left is state.stunned, see stun_ends."`
+	StunEnds      bool `json:"stun_ends,omitempty" jsonschema:"A new Вы пришли в сознание. after the cursor or the start of this wait, so pass after from the send that was refused. Also printed after fainting outside a fight. Combine with hp_below and fight_ends. Never holds back a send."`
+	ZoneReset     bool `json:"zone_reset,omitempty" jsonschema:"A new zone warning recognized at arrival after the cursor or the start of this wait. Older unread warnings do not qualify. This does not confirm a reset or respawn."`
+	QuestReady    bool `json:"quest_ready,omitempty" jsonschema:"A new standalone Вы можете получить очередное задание after the cursor or the start of this wait. Other quest events and older unread alerts do not qualify."`
 	SearchDone    bool `json:"search_done,omitempty" jsonschema:"The last искать or копать sent on this connection gives its result, not merely its start. An interrupted dig counts. Use after=search.after from the send. Without after, a result from the last minute returns at once. See search.status."`
 }
 
@@ -90,6 +114,11 @@ type stopInput struct {
 	MoveBlocked   bool `json:"move_blocked,omitempty" jsonschema:"A move fails due to a missing or blocked exit, a fall while climbing, posture, exhaustion or a riding restriction. A confirmed колд возврат failure always stops paced sends."`
 	TooTired      bool `json:"too_tired,omitempty" jsonschema:"The character or mount is too tired to move."`
 	TargetGone    bool `json:"target_gone,omitempty" jsonschema:"The game finds no such target, or there is no fight for the skill."`
+}
+
+// A refused acquisition cannot authorize the next step, whatever stops the caller chose.
+func (in stopInput) pacedHazards() state.HazardSet {
+	return in.selected() | state.WatchLootFull
 }
 
 // wake says why a wait ended early.
@@ -196,6 +225,9 @@ func (in untilInput) conditions() []condition {
 	if in.Incapacitated {
 		list = append(list, incapacitated())
 	}
+	if in.StunEnds {
+		list = append(list, said("stun_ends", state.Awake))
+	}
 	return list
 }
 
@@ -234,7 +266,7 @@ func (in stopInput) conditions() []condition {
 // ambiguous outcomes by reply index so they only affect the matching step.
 type replyLog struct {
 	bareFights []bareFight
-	prompts    []gateway.Answer
+	prompts    []reply.Answer
 	outcomes   map[int]state.Event
 }
 
@@ -272,7 +304,7 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 	start := out.Start + 1
 	for i, chunk := range out.History {
 		cursor := out.Start + int64(i) + 1
-		for _, event := range parser.Feed(chunk).Events {
+		for _, event := range chunk.Replay(parser) {
 			before := now
 			now = now.after(event)
 			// Earlier answers matter too. They close the lines sent before a
@@ -293,13 +325,22 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 				if event.Reply {
 					if event.Fall != "" {
 						outcome = state.Event{Kind: state.Fell, Line: event.Fall}
+					} else if event.BlindOnly {
+						outcome = state.Event{Kind: state.RecallUnconfirmed, Line: "Ваши глаза ничего не видят!"}
 					} else if event.RecallFailure != "" {
 						outcome = state.Event{Kind: state.RecallBlocked, Line: event.RecallFailure}
+					} else if event.Helpless {
+						outcome = state.Event{Kind: state.Helpless, Line: "Вы беспомощны!"}
+					} else if event.Dark {
+						outcome = state.Event{Kind: state.Dark, Line: "Темно хоть глаз выколи...", Fight: event.Fight}
 					} else if event.SpellFailure != "" {
 						outcome = state.Event{Kind: state.SpellFailed, Line: event.SpellFailure}
 					}
 					if outcome.Kind == "" && event.Verdict != "" && event.Fight == nil && strings.HasPrefix(event.Line, "<") {
 						outcome = state.Event{Kind: state.Defeated, Line: event.Verdict}
+					}
+					if outcome.Kind == "" && event.Untargeted != "" {
+						outcome = state.Event{Kind: state.Untargeted, Line: event.Untargeted}
 					}
 					if outcome.Kind != "" {
 						if answers.outcomes == nil {
@@ -307,11 +348,7 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 						}
 						answers.outcomes[len(answers.prompts)] = outcome
 					}
-					answers.prompts = append(answers.prompts, gateway.Answer{
-						Stood: event.Stood, RoomShown: event.RoomShown, Effects: event.Effects,
-						NoEffects: event.NoEffects, SpellFailed: event.SpellFailure != "", LashHit: event.LashHit, Climb: event.Climb, Fell: event.Fall != "", SearchBegan: event.SearchBegan, Trail: event.Trail, Page: event.Page, Refused: event.Refused,
-						Start: start, Empty: event.Empty, Confirmation: event.Confirmation, RecallFailed: event.RecallFailure != "",
-					})
+					answers.prompts = append(answers.prompts, reply.FromPrompt(start, event))
 				}
 				start = cursor
 				outcome = state.Event{}
@@ -380,4 +417,12 @@ func (w *wake) with(c condition, detail string, already bool) *wake {
 	w.Reasons = append(w.Reasons, c.name)
 	w.AlreadyTrue = w.AlreadyTrue && already
 	return w
+}
+
+// withNotice keeps one reason per kind even if quiet_ms spans more messages.
+func (w *wake) withNotice(name string, selected bool, notice state.LineNotice, after int64) *wake {
+	if !selected || notice.Cursor <= after || w != nil && slices.Contains(w.Reasons, name) {
+		return w
+	}
+	return w.with(condition{name: name}, notice.Line, false)
 }

@@ -7,6 +7,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { TerminalSessionConnectedEventEvent } from './terminalSessionConnectedEventEvent';
+import type { CopilotState } from './copilotState';
 
 export interface TerminalSessionConnectedEvent {
   event: TerminalSessionConnectedEventEvent;
@@ -15,5 +16,8 @@ export interface TerminalSessionConnectedEvent {
   text: string;
   queue_depth: number;
   queue_max: number;
+  copilot?: CopilotState;
+  /** When the current link expires. */
+  copilot_until?: string;
   timestamp: string;
 }

@@ -11,6 +11,7 @@ import type { StateSnapshotPayloadEquipment } from './stateSnapshotPayloadEquipm
 import type { StateSnapshotPayloadPosition } from './stateSnapshotPayloadPosition';
 import type { FightPayload } from './fightPayload';
 import type { RoomPayload } from './roomPayload';
+import type { WindowViewPayload } from './windowViewPayload';
 
 export interface StateSnapshotPayload {
   location?: string;
@@ -18,8 +19,17 @@ export interface StateSnapshotPayload {
   status_tags?: string[];
   equipment?: StateSnapshotPayloadEquipment;
   updated_at?: string;
-  /** Best guess from recognized lines and the prompt. */
+  /** Best guess from recognized lines and the prompt. Riding keeps standing. */
   position?: StateSnapshotPayloadPosition;
+  /** Last explicit evidence of being on or off a mount. Absent when unknown. */
+  riding?: boolean;
+  /** When that evidence arrived. */
+  riding_seen_at?: string;
+  /** Last explicit evidence of a temporary stun with health left, or of its end. Absent when unknown. */
+  stunned?: boolean;
+  /** When the evidence for stunned arrived. */
+  stunned_seen_at?: string;
   fight?: FightPayload;
   room?: RoomPayload;
+  window_view?: WindowViewPayload;
 }

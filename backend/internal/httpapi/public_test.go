@@ -31,7 +31,7 @@ func TestPublicBrowserIsolation(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	origin := "https://" + server.Listener.Addr().String()
 	cfg := config.Config{PublicOrigin: origin, StaticDir: dir, MUDHost: "127.0.0.1", MUDPort: mud.Addr().(*net.TCPAddr).Port, QueueSendInterval: time.Millisecond, QueueMaxDepth: 20}
-	server.Config.Handler = newPublicRouter(cfg, slog.Default(), 300*time.Millisecond)
+	server.Config.Handler = newPublicRouter(cfg, slog.Default(), publicLimits{grace: 300 * time.Millisecond})
 	server.StartTLS()
 	defer server.Close()
 	client := server.Client()
@@ -166,6 +166,9 @@ func TestPublicRouteBoundaries(t *testing.T) {
 		{"GET", "/api/v0/health", "https://other.example", 403},
 		{"GET", "/mcp", "", 404},
 		{"POST", "/mcp", origin, 404},
+		{"GET", "/copilot", "", 404},
+		{"POST", "/api/v0/copilot/link", origin, 404},
+		{"POST", "/api/v0/copilot/revoke", origin, 404},
 		{"GET", "/metrics", "", 404},
 		{"GET", "/api/v0/state/snapshot", "", 404},
 		{"GET", "/api/v0/suggestions/latest", "", 404},

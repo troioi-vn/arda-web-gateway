@@ -45,6 +45,12 @@ func TestPacedActionNeedsItsOwnReply(t *testing.T) {
 		{"missing prompt", "", "", save, savedLine + "\n"},
 		{"conflict", "", "", save, cancelLine + "\n" + saved},
 		{"unrelated", "", "", "запад", saved},
+		{"old already", recallCmd, "", recallCmd, alreadyLine + cancelPrompt},
+		{"prior already", "", alreadyLine + cancelPrompt, recallCmd, "\n" + cancelPrompt},
+		{"split already", "", "Вы уже на ", recallCmd, "месте.\n" + cancelPrompt},
+		{"split blind", "", "Ваши глаза ", recallCmd, "ничего не видЯт!\n" + cancelPrompt},
+		{"prior prompt", "", alreadyLine + cancelPrompt[:8], recallCmd, cancelPrompt[8:]},
+		{"elsewhere", "", "", "юг", alreadyLine + cancelPrompt},
 		{"old recall", recallCmd, "", recallCmd, denied},
 		{"other skill", "пнуть", "", recallCmd, denied},
 		{"generic", "", "", recallCmd, "Ничего не произошло.\n" + cancelPrompt},
@@ -111,5 +117,46 @@ func TestMovementWithoutAnswerInvalidatesOldRoom(t *testing.T) {
 	a.settle(room("Площадь.") + cancelPrompt)
 	if r := a.call("read", args{}).State.Room; r.Stale || len(r.Contents) != 0 || r.Title != "Площадь." {
 		t.Fatal(r)
+	}
+}
+
+const alreadyLine = "Вы уже на месте.\n"
+const blindLine = "Ваши глаза ничего не видЯт!\n"
+
+func TestRecallWhileBlind(t *testing.T) {
+	a := newAgent(t)
+	a.settle(room("Вишни.") + "\x1b[33m[ЦЕЛЬ] Волк стоит здесь.\x1b[0m\n" + cancelPrompt)
+	for i := range 5 {
+		reply, outcome, reason := alreadyLine, "recall_already", "move_blocked"
+		if i == 0 {
+			reply, outcome, reason = blindLine, "recall_unconfirmed", "recall_unconfirmed"
+		}
+		a.upstream.SetResponse(recallCmd, reply+cancelPrompt)
+		r := act(a, 1200, args{"fight_starts": true}, recallCmd, "юг")
+		b := r.Batch
+		if r.TimedOut || b.Completed || b.ReplyPending || b.ReplyOutcome != outcome || !slices.Equal(b.Reasons, []string{reason}) || !slices.Equal(b.Dropped, []string{"юг"}) || !slices.Equal(a.sent(), []string{recallCmd}) {
+			t.Fatalf("step %d: %+v", i, b)
+		}
+		for _, s := range []*mcpState{r.State, a.call("read", args{}).State} {
+			if s.Location != "" || s.Room.Title != "Вишни." || !s.Room.Stale || s.Room.StaleReason != "recall_unconfirmed" || len(s.Room.Exits) != 0 || len(s.Room.Contents) != 1 {
+				t.Fatalf("step %d: %+v", i, s.Room)
+			}
+		}
+	}
+	a.upstream.SetResponse("смотреть", room("Дом.")+cancelPrompt)
+	r := act(a, 1200, args{}, "смотреть")
+	if !r.Batch.Completed || r.State.Room.Stale || r.State.Location != "Дом." || len(r.State.Room.Exits) != 2 {
+		t.Fatal(r.State.Room)
+	}
+}
+
+func TestRecallAlreadyWithPriorRoom(t *testing.T) {
+	a := newAgent(t)
+	a.settle(room("Дом.") + cancelPrompt)
+	before := a.call("read", args{}).State
+	a.upstream.SetResponse(recallCmd, alreadyLine+cancelPrompt)
+	r := act(a, 1200, args{}, recallCmd, "юг")
+	if r.Batch.ReplyOutcome != "recall_already" || !slices.Equal(a.sent(), []string{recallCmd}) || r.State.Location != "Дом." || r.State.Room.SeenAt != before.Room.SeenAt || !r.State.Room.Stale {
+		t.Fatal(r.Batch, r.State.Room)
 	}
 }

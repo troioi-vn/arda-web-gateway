@@ -1,16 +1,14 @@
 package state
 
-import "time"
+import (
+	"slices"
+	"time"
 
-// Only these lines prove when a spell began. A list of effects proves that
-// it is active, never for how long.
-var spellStarts = map[string]string{
-	"ваше тело окружилось подобием магического доспеха.": "доспех",
-	"ваша плавучесть повысилась.":                        "плавать",
-}
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
+)
 
-// Report spells in a fixed order.
-var timedSpells = []string{"доспех", "плавать"}
+// Report spells in a fixed order. New names go last for existing readers.
+var timedSpells = []string{catalog.Armour, catalog.Swim, catalog.Stone, catalog.Breath}
 
 type spell struct {
 	since, listed time.Time
@@ -30,24 +28,9 @@ type SpellTimer struct {
 	HoursUnknown   string      `json:"hours_unknown,omitempty" jsonschema:"Why there is no estimate. not_listed: no table with hours since the spell started or was recast. no_clock: the prompt shows no game hour, as in combat or the compact format. outdated: the last game hour was seen too long ago."`
 }
 
-func (q *Inbox) now() time.Time {
-	if q.clock != nil {
-		return q.clock()
-	}
-	return time.Now()
-}
-
-// startSpell also covers a recast. A failed cast says something else and
-// leaves the running spell alone.
-func (q *Inbox) startSpell(lower string) {
-	if name := spellStarts[lower]; name != "" {
-		q.setSpell(name, spell{since: q.now(), observed: true})
-	}
-}
-
 // listSpell keeps the original start, however often the list is repeated.
 func (q *Inbox) listSpell(name string) {
-	if name != "доспех" && name != "плавать" {
+	if !slices.Contains(timedSpells, name) {
 		return
 	}
 	s, known := q.spells[name]
@@ -70,8 +53,11 @@ func (q *Inbox) ForgetSpells() { q.spells = nil }
 
 // ForgetHidden runs at private input, which can hide any of these endings.
 func (q *Inbox) ForgetHidden() {
+	q.weapons.page, q.weapons.single = handPage{}, false
+	q.vision = ""
 	q.ForgetSpells()
-	q.search = nil
+	q.search, q.health = nil, health{}
+	q.target.forget()
 	if q.combat.phase == phaseFighting || q.combat.phase == phaseVictory {
 		q.setCombat(phaseUnclear)
 	}

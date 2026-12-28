@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/reply"
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 )
 
@@ -21,20 +22,18 @@ type SendFailureFunc func(command string, err error, queueDepth int, queueMax in
 type Ticket struct {
 	repeatKey uint64 // Reservation under Manager.mu. Cleared on write or veto.
 	guard     *StepGuard
+	seat      *Seat   // Under Manager.mu. Nil for the player and local agents.
+	series    *series // Under Manager.mu, like settled.
+	settled   bool    // This смотреть has its answer.
 	command   string
 	left      chan struct{}
 
 	// Written before left is closed, so a reader that has seen it close
 	// needs no lock.
-	sent                                  bool
-	blank                                 bool
-	confirmation                          state.Confirmation
-	recall, spell, lash, attack, climb    bool
-	help, search, dig, track, bury        bool
-	topic                                 state.HelpQuery // Hashed, for a help request only.
-	info, stand, direction, look, effects bool
-	sentAt                                time.Time
-	cursor                                int64
+	sent    bool
+	refusal string
+	detail  string // The game line behind the refusal, if one is known.
+	intent  reply.Intent
 }
 
 // Left is closed once the line is sent, dropped or withdrawn.
@@ -44,9 +43,12 @@ func (t *Ticket) Left() <-chan struct{} { return t.left }
 // A failed write counts as sent, because the game may have received it.
 func (t *Ticket) Sent() bool { return t.sent }
 
+// Refusal says why the fight guard vetoed the line. Call it after Left closes.
+func (t *Ticket) Refusal() (reason, detail string) { return t.refusal, t.detail }
+
 // Dispatch identifies the handoff to the writer, not delivery by the game.
 // Like Sent, it is safe to read after Left closes.
-func (t *Ticket) Dispatch() (int64, time.Time) { return t.cursor, t.sentAt }
+func (t *Ticket) Dispatch() (int64, time.Time) { return t.intent.Cursor, t.intent.SentAt }
 
 type CommandQueue struct {
 	mu       sync.Mutex
@@ -203,42 +205,11 @@ func (q *CommandQueue) run(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 				continue
 			}
 			command := ticket.command
-			// Keep only the reply discriminators, never the input itself.
-			normalized := strings.ToLower(strings.TrimSpace(command))
-			switch normalized {
-			case "задание отменить":
-				ticket.confirmation = state.QuestCancelled
-			case "сохранить":
-				ticket.confirmation = state.Saved
-			case "где":
-				ticket.confirmation = state.ZoneList
-			case "колд возврат":
-				ticket.recall = true
-			}
-			verb, rest, _ := strings.Cut(normalized, " ")
-			ticket.spell = verb == "колд" || verb == "колдовать"
-			spell, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
-			ticket.lash = ticket.spell && spell == "электрокнут"
-			ticket.attack = verb == "убить"
-			ticket.climb = verb == "лезть" || verb == "climb"
-			ticket.search = verb == "искать" || verb == "search"
-			ticket.track = verb == "выследить" || verb == "track"
-			ticket.bury = verb == "закопать" || verb == "bury"
-			ticket.dig = verb == "копать" || verb == "dig"
-			ticket.help = verb == "спра" || verb == "справка"
-			if ticket.help {
-				ticket.confirmation, ticket.topic = state.HelpTopic(rest), state.NewHelpQuery(rest)
-			}
-			ticket.info = ticket.help || normalized == "запись дата" || normalized == "надеть шарик"
-			ticket.stand = normalized == "встать"
-			ticket.direction = IsDirection(normalized)
-			ticket.look = normalized == "смотреть"
-			ticket.effects = normalized == "эффекты"
-			ticket.blank, ticket.command = command == "", ""
-
+			ticket.intent = reply.Classify(command, ticket.guard != nil)
+			ticket.command = ""
 			start := time.Now()
-			ticket.sentAt = start
-			if q.onSend != nil && !q.onSend(ticket, state.AttackTarget(normalized)) {
+			ticket.intent.SentAt = start
+			if q.onSend != nil && !q.onSend(ticket, state.AttackTarget(strings.ToLower(strings.TrimSpace(command)))) {
 				q.metrics.AddQueueDropped(1)
 				q.metrics.AddQueueDroppedForSession(q.sessionID, 1)
 				close(ticket.left)

@@ -14,3 +14,6 @@ var lashLine = regexp.MustCompile(`^электрокнут (?:(?:слегка|ч
 func ownLash(lower string) bool {
 	return lashLine.MatchString(lower) && !strings.HasSuffix(strings.TrimRight(lower, ".!"), " вас")
 }
+
+// ownKick opens the answer to лягнуть and пнуть, hit or miss.
+var ownKick = regexp.MustCompile(`^вы (?:лягнули|пнули) [^'"«»:!?]{1,120}[.!]$`)

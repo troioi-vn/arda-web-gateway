@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
+	"github.com/athanasius/arda-web-gateway/backend/internal/reply"
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
 	"github.com/google/uuid"
 	"golang.org/x/text/encoding/charmap"
@@ -48,6 +50,8 @@ type TerminalEvent struct {
 	QueueMax        int    `json:"queue_max"`
 	QueueRejectCode string `json:"queue_reject_code,omitempty"`
 	Timestamp       string `json:"timestamp"`
+	Copilot         string `json:"copilot,omitempty"`
+	CopilotUntil    string `json:"copilot_until,omitempty"`
 }
 
 type Status struct {
@@ -62,9 +66,15 @@ type Status struct {
 
 type Manager struct {
 	// Set before Connect. Only local game actions reach the state parser.
-	OnAction func(sessionID string, moving bool, target string)
+	Catalog  *catalog.Store
+	OnAction func(sessionID string, moving bool, target string) state.ActionBoundary
+	OnAsk    func(sessionID string, ask state.Ask) // Every public line, after OnAction.
 
 	// Serialize dial and teardown without blocking status reads during network I/O.
+	// Public sessions keep output around password prompts out of agent reads.
+	// Their repeat limit applies to agents only.
+	Public bool
+
 	lifecycle     sync.Mutex
 	mu            sync.Mutex
 	logger        *slog.Logger
@@ -72,11 +82,12 @@ type Manager struct {
 	queueInterval time.Duration
 	queueMaxDepth int
 	dial          DialFunc
-	onTerminal    func(sessionID, text string, inbox *state.Inbox)
+	onTerminal    func(sessionID string, chunk Chunk, inbox *state.Inbox)
 
 	session session
 	clients map[chan TerminalEvent]struct{}
 	output  transcript
+	copilot CopilotStatus
 }
 
 type session struct {
@@ -92,7 +103,7 @@ type session struct {
 	inbox          state.Inbox // Populated only by the local terminal parser.
 }
 
-func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(string, string, *state.Inbox)) *Manager {
+func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics *Metrics, dial DialFunc, onTerminal func(string, Chunk, *state.Inbox)) *Manager {
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: 8 * time.Second}).DialContext
 	}
@@ -154,27 +165,46 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		if m.session.conn != conn {
 			return false
 		}
+		if t.seat.Revoked() || t.seat != nil && m.session.privateInput || t.series != nil && t.series.cut != nil {
+			t.repeatKey = 0
+			m.publishLocked("session.status", "")
+			return false
+		}
 		if m.session.privateInput && (t.guard != nil || t.repeatKey != 0) || t.guard != nil && t.guard.blocked(&m.session.inbox) {
 			t.repeatKey = 0
 			m.publishLocked("session.status", "")
 			return false
 		}
+		if t.guard != nil && t.guard.Fight {
+			// The reader feeds the inbox under this same lock, so no parsed
+			// prompt can slip in between this check and the write.
+			t.refusal, t.detail = t.guard.doubt(m.session.inbox.Target(), m.session.inbox.FightDoubt())
+			if t.refusal != "" {
+				t.repeatKey = 0
+				m.publishLocked("session.status", "")
+				return false
+			}
+		}
 		writing = t
 		m.session.inbox.EndSpeech()
-		t.cursor = m.output.cursor
+		intent := &t.intent
+		intent.Cursor = m.output.cursor
 		if !m.session.privateInput && !m.session.entering {
 			if m.OnAction != nil && m.session.inbox.HasPrompt {
-				m.OnAction(id, t.direction || t.climb || t.recall, target)
+				boundary := m.OnAction(id, intent.Moves(), target)
+				action := intent.Navigation()
+				action.AfterCast = m.output.owesSpell()
+				m.session.inbox.NoteNavigation(action, boundary)
 			}
-			switch {
-			case t.search:
-				m.session.inbox.NoteSearch(t.cursor, "search")
-			case t.dig:
-				m.session.inbox.NoteSearch(t.cursor, "dig")
-			case t.direction || t.climb || t.recall || t.attack:
+			if m.OnAsk != nil {
+				m.OnAsk(id, intent.Ask())
+			}
+			if action := intent.SearchAction(); action != "" {
+				m.session.inbox.NoteSearch(intent.Cursor, action)
+			} else if intent.InterruptsSearch() {
 				m.session.inbox.InterruptSearch()
 			}
-			t.sentAt = time.Now()
+			intent.SentAt = time.Now()
 			m.output.sent(t)
 		}
 		return true
@@ -243,32 +273,51 @@ type Receipt struct {
 	Status
 	LastRoomChange *state.RoomChange
 	PendingStops   []state.Hazard
+	Vision         string
 	Cursor         int64
 	Queued         int
 	Tickets        []*Ticket
+	Lines          []string // One per ticket, after routes were split.
 	Unread         *state.Unread
 }
 
 func (m *Manager) EnqueueBrowser(expected, command string, literal bool) (Status, error) {
-	r, err := m.enqueue(expected, []string{command}, false, literal, nil)
+	r, err := m.enqueue(expected, []string{command}, false, literal, nil, nil)
 	return r.Status, err
 }
 
 func (m *Manager) EnqueueAgent(expected string, lines []string) (Receipt, error) {
+	return m.EnqueueSeat(nil, expected, lines)
+}
+
+func (m *Manager) EnqueueSeat(seat *Seat, expected string, lines []string) (Receipt, error) {
 	if expected == "" {
 		return Receipt{}, ErrSessionNotConnected
 	}
-	return m.enqueue(expected, lines, true, false, nil)
+	return m.enqueue(expected, lines, true, false, nil, seat)
 }
 
 // StepGuard covers the gap between checking a paced step and its turn
 // at the writer. Once observed during this batch, a matching warning vetoes the step
 // even if another reader acknowledges it before the next queue tick.
 type StepGuard struct {
-	After                                                                                                int64
-	InWater, Swimming, EffectExpired, Blinded, Disarmed, XPLoss, StorageFull, ForcedMove, FleeImpossible bool
-	Done                                                                                                 <-chan struct{}
+	After   int64
+	Hazards state.HazardSet
+	Done    <-chan struct{}
+	Fight   bool  // The line may leave only while a fight is known to be on.
+	Seat    *Seat // Whose line it is, nil for a local agent.
+	Target  int64 // And only while it is with this opponent, see state.Target. Zero for any.
 }
+
+func (g StepGuard) doubt(target state.Target, fight string) (reason, detail string) {
+	if g.Target == 0 {
+		return fight, ""
+	}
+	return target.Doubt(g.Target, fight)
+}
+
+// Doubt applies the writer's own rule to an observation. Only the writer decides.
+func (g StepGuard) Doubt(o Output) (reason, detail string) { return g.doubt(o.Target, o.FightDoubt) }
 
 func (g StepGuard) blocked(inbox *state.Inbox) bool {
 	select {
@@ -276,24 +325,14 @@ func (g StepGuard) blocked(inbox *state.Inbox) bool {
 		return true
 	default:
 	}
-	if g.InWater || g.Swimming || g.EffectExpired || g.Blinded || g.Disarmed || g.XPLoss || g.StorageFull || g.ForcedMove || g.FleeImpossible {
-		for _, h := range inbox.Hazards() {
-			if h.Cursor > g.After && (g.InWater && h.Kind == "in_water" || g.Swimming && h.Kind == "swimming" ||
-				g.EffectExpired && h.Kind == "effect_expired" || g.Blinded && (h.Kind == "blinded" || h.Kind == "maybe_blinded") ||
-				g.Disarmed && h.Kind == "disarmed" || g.XPLoss && h.Kind == "xp_loss" || g.StorageFull && h.Kind == "storage_full" ||
-				g.ForcedMove && h.Kind == "forced_move" || g.FleeImpossible && h.Kind == "flee_impossible") {
-				return true
-			}
-		}
-	}
-	return false
+	return inbox.BlocksSince(g.After, g.Hazards)
 }
 
 func (m *Manager) EnqueueStep(expected, line string, guard StepGuard) (Receipt, error) {
 	if expected == "" {
 		return Receipt{}, ErrSessionNotConnected
 	}
-	return m.enqueue(expected, []string{line}, true, false, &guard)
+	return m.enqueue(expected, []string{line}, true, false, &guard, guard.Seat)
 }
 
 // PlanAgent validates a batch and expands its routes without queueing anything.
@@ -324,15 +363,8 @@ func (m *Manager) Withdraw(sessionID string, t *Ticket) bool {
 	return true
 }
 
-// IsDirection recognizes the single steps accepted in a space-separated route.
-func IsDirection(step string) bool {
-	switch strings.ToLower(step) {
-	case "с", "ю", "в", "з", "север", "юг", "восток", "запад", "вверх", "вниз",
-		"n", "s", "e", "w", "u", "d", "north", "south", "east", "west", "up", "down":
-		return true
-	}
-	return false
-}
+// IsDirection uses the same vocabulary as the reply classifier.
+func IsDirection(step string) bool { return reply.IsDirection(step) }
 
 func route(line string) []string {
 	steps := strings.Fields(line)
@@ -358,6 +390,7 @@ func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal b
 	}
 	if fromMCP {
 		receipt.LastRoomChange = s.inbox.LastRoomChange()
+		receipt.Vision = s.inbox.Vision()
 	}
 	if len(lines) == 0 {
 		return nil, receipt, ErrInvalidCommand
@@ -382,16 +415,19 @@ func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal b
 	return commands, receipt, nil
 }
 
-func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool, guard *StepGuard) (Receipt, error) {
+func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool, guard *StepGuard, seat *Seat) (Receipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if seat.Revoked() {
+		return Receipt{}, ErrSeatRevoked
+	}
 	commands, receipt, err := m.planLocked(expected, lines, fromMCP, literal)
 	if err != nil {
 		return receipt, err
 	}
 	s := &m.session
 	var keys []uint64
-	if s.inbox.HasPrompt && !s.privateInput && !literal {
+	if s.inbox.HasPrompt && !s.privateInput && !literal && (fromMCP || !m.Public) {
 		keys, err = s.repeatKeys(commands)
 		if err != nil {
 			receipt.Unread = m.unreadLocked()
@@ -408,6 +444,12 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	for i, key := range keys {
 		tickets[i].repeatKey = key
 	}
+	for _, t := range tickets {
+		t.seat = seat
+	}
+	if fromMCP && guard == nil {
+		joinSeries(tickets, commands)
+	}
 	s.lastActivity = time.Now().UTC()
 	receipt.Status = m.statusLocked()
 	receipt.QueueDepth = depth
@@ -415,7 +457,7 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 		receipt.Unread = m.unreadLocked()
 	}
 	receipt.Queued = len(commands)
-	receipt.Tickets = tickets
+	receipt.Tickets, receipt.Lines = tickets, commands
 	message := "command queued"
 	if fromMCP {
 		message = "MCP › " + strings.Join(lines, " › ")
@@ -474,6 +516,7 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 			}
 			private := filter.PrivateInput || passwordPrompt.MatchString(PlainText(prompt))
 			if private || filter.privateData {
+				m.output.silent = nil
 				if m.output.latest != nil {
 					m.output.latest = nil
 					m.output.signal()
@@ -504,6 +547,7 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 			}
 			if text != "" {
 				m.session.lastActivity = time.Now().UTC()
+				chunk := Chunk{Text: text, Private: private || filter.privateData, Rules: m.Catalog.Current()}
 				if m.onTerminal != nil {
 					// Echo can switch on and off within one read. Never offer
 					// private data to the inbox, even on a transition.
@@ -514,12 +558,20 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 						// append below assigns this chunk the next cursor.
 						inbox.OutputCursor = m.output.cursor + 1
 					}
-					m.onTerminal(id, text, inbox)
+					before := m.session.inbox.Prompts
+					m.session.inbox.Remotes = nil
+					m.onTerminal(id, chunk, inbox)
+					chunk.Remotes = m.session.inbox.Remotes
+					m.output.heard(m.session.inbox.Prompts - before)
 					if m.session.inbox.HasPrompt {
 						m.session.entering = false
 					}
 				}
-				m.output.append(text)
+				m.output.append(chunk)
+				if m.onTerminal != nil && !private && !filter.privateData {
+					m.settleDigLocked(text)
+					m.settleDarkLocked(text)
+				}
 				m.publishLocked("terminal.output", text)
 			}
 			m.mu.Unlock()

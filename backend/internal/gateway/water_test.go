@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/athanasius/arda-web-gateway/backend/internal/state"
+	"github.com/athanasius/arda-web-gateway/backend/internal/testgame"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -16,21 +17,13 @@ import (
 // after enqueue but before the guarded step reaches the writer. No waiter
 // withdraws the step here. The writer itself must refuse it.
 func TestWriterWarningGuard(t *testing.T) {
-	for _, tc := range []struct {
-		line  string
-		guard StepGuard
-	}{
-		{"Вы поплыли на юг.", StepGuard{Swimming: true}},
-		{"Вы ослепли!", StepGuard{Blinded: true}},
-		{"Магический доспех, окружавший ваше тело, исчез.", StepGuard{EffectExpired: true}},
-	} {
-		t.Run(tc.line, func(t *testing.T) {
-			testWriterGuard(t, tc.line, tc.guard)
-		})
+	for _, tc := range testgame.Hazards() {
+		t.Run(tc.Kind, func(t *testing.T) { testWriterGuard(t, tc) })
 	}
 }
 
-func testWriterGuard(t *testing.T, warning string, guard StepGuard) {
+func testWriterGuard(t *testing.T, tc testgame.HazardCase) {
+	guard := StepGuard{Hazards: ^state.HazardSet(0)}
 	client, game := net.Pipe()
 	defer game.Close()
 	if err := game.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
@@ -38,8 +31,8 @@ func testWriterGuard(t *testing.T, warning string, guard StepGuard) {
 	}
 	svc := state.NewService("", slog.Default())
 	m := NewManager(5*time.Millisecond, 5, slog.Default(), NewMetrics(), func(context.Context, string, string) (net.Conn, error) { return client, nil },
-		func(id, text string, q *state.Inbox) {
-			if err := svc.Ingest(id, text, q); err != nil {
+		func(id string, chunk Chunk, q *state.Inbox) {
+			if err := svc.IngestWithCatalog(id, chunk.Text, q, chunk.Rules); err != nil {
 				t.Error(err)
 			}
 		})
@@ -62,7 +55,11 @@ func testWriterGuard(t *testing.T, warning string, guard StepGuard) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := charmap.Windows1251.NewEncoder().String(warning + "\n")
+	text := tc.Text + "\n"
+	if tc.Text == testgame.ItemBurst {
+		text += "<1/1зд 1/1ма 1/1дв 1оп> " // The line counts once its prompt has come.
+	}
+	line, err := charmap.Windows1251.NewEncoder().String(text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +79,7 @@ func testWriterGuard(t *testing.T, warning string, guard StepGuard) {
 	if _, err := m.Ack(st.SessionID, 1); err != nil {
 		t.Fatal(err)
 	}
-	if len(blocked.PendingStops) != 1 || blocked.PendingStops[0].ID != 1 {
+	if (len(blocked.PendingStops) != 0) != tc.AdmitStop || tc.AdmitStop && (len(blocked.PendingStops) != 1 || blocked.PendingStops[0].ID != 1) {
 		t.Fatal("ack mutated an admitted snapshot")
 	}
 	if _, err := m.EnqueueAgent(st.SessionID, []string{"help"}); err != nil {

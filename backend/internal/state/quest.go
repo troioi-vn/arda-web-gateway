@@ -67,10 +67,14 @@ func (q *Inbox) finishOffer() {
 
 // Only a marker among the leading status tags of a room occupant counts.
 // The same words in a quest offer, a lookup or a quoted line are not evidence.
-var occupantTags = regexp.MustCompile(`^(?:(?:\[ЦЕЛЬ\]|\((?i:в пол[её]те|пьян[ао]?|прячется|(?:розовая|красная|серая|белая) аура)\))\s*)+`)
+var occupantTags = regexp.MustCompile(`^(?:(?:\[ЦЕЛЬ\]|\((?i:в пол[её]те|пьян[ао]?|прячется|невидим|прозрачно|плавает|в гневе|(?:розовая|красная|серая|белая) аура)\))\s*)+`)
 
 // Action reports can interrupt the description before its closing prompt.
 var targetAction = regexp.MustCompile(`(?:^| )(?:атакует|атаковал[аои]?|ударил[аои]?|бь[её]т|пнул[аои]?|убива[ею]т|произносит|говорит|кричит|шепчет|спрашивает|отвечает) `)
+
+// questRefusal answers «задание отменить» when this character gave no quest.
+var questRefusal = regexp.MustCompile(`^[\p{L}-]+(?: [\p{L}-]+){0,5} говорит 'не помню ни о каких заданиях\. может, вы ошиблись адресом\?'$`)
+
 var questReplaced = systemLine(
 	`вы отказались от задания`, `вы сообщили маслютику о выполненном задании`,
 	`вы (?:почти )?выполнили задание`, `ваше задание (?:почти )?(?:выполнено|изменилось|отменено|провалено)`,

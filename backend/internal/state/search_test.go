@@ -120,3 +120,95 @@ func TestXPLossAndRecallRisk(t *testing.T) {
 		}
 	}
 }
+
+// The stop line is a result only for a search whose own start was seen.
+func TestSearchStopped(t *testing.T) {
+	const start, digStart, stop, digStop = "Вы начали искать...\n", "Вы начали копать...\n", "Вы прекратили искать.\n", "Вы прекратили копать.\n"
+	const none, horn, yard = "\nВы ничего не нашли.\n", "\nВы нашли бронзовый рог!\n", "Двор с флюгером.\nС запада доноситсЯ запах.\nВыходы: [север] восток юг запад.\n\n"
+	for name, tc := range map[string]struct {
+		steps string // s and d send a search or a dig, m a move. The rest is output in order.
+		text  []string
+		want  string
+	}{
+		"moved away":             {"s.m.", []string{start, stop + yard}, "interrupted"},
+		"other command":          {"s..", []string{start, stop + yard}, "interrupted"},
+		"start after the move":   {"sm..", []string{start, stop + yard}, "interrupted"},
+		"stop alone":             {"s.m.", []string{start, stop}, "interrupted"},
+		"dig moved away":         {"d.m.", []string{digStart, digStop + yard}, "interrupted"},
+		"moved, no stop":         {"s.m.", []string{start, yard}, "uncertain"},
+		"moved, then a find":     {"s.m..", []string{start, yard, horn}, "uncertain"},
+		"moved, then nothing":    {"s.m..", []string{start, yard, none}, "uncertain"},
+		"never started":          {"s.", []string{stop + yard}, "sent"},
+		"never started, moved":   {"sm.", []string{stop + yard}, "uncertain"},
+		"finished first":         {"s..m.", []string{start, none, stop + yard}, "not_found"},
+		"found first":            {"s..m.", []string{start, horn, stop + yard}, "found"},
+		"stopped, then a find":   {"s.m..", []string{start, stop + yard, horn}, "interrupted"},
+		"speech":                 {"s.m.", []string{start, "Гость говорит 'Вы прекратили искать.'\n" + yard}, "uncertain"},
+		"own speech":             {"s..", []string{start, "Вы говорите 'Вы прекратили искать.'\n"}, "running"},
+		"echo":                   {"s..", []string{start, "Гость: Вы прекратили искать.\n* Вы прекратили искать.\nвы прекратили искать\nВы прекратили искать. Да.\nГость прекратил искать.\n"}, "running"},
+		"stop of the other":      {"s.m.", []string{start, digStop + yard}, "uncertain"},
+		"dig, stop of a search":  {"d.", []string{stop + digStart}, "running"},
+		"dig during a search":    {"s.d.", []string{start, stop + digStart}, "running"},
+		"new search":             {"s.s.", []string{start, stop + start}, "running"},
+		"moved, late stop, new":  {"s.ms.", []string{start, stop + yard}, "sent"},
+		"moved, new runs":        {"s.ms..", []string{start, stop + yard, start}, "running"},
+		"moved, new found":       {"s.ms...", []string{start, stop + yard, start, horn}, "found"},
+		"new sent, moved":        {"s.sm.", []string{start, stop}, "uncertain"},
+		"new sent, moved, start": {"s.sm..", []string{start, stop, start}, "uncertain"},
+		"new sent, moved, stop":  {"s.sm...", []string{start, stop, start, stop + yard}, "interrupted"},
+		"two sent, moved":        {"ssm..", []string{start, stop}, "uncertain"},
+		"two sent, moved, both":  {"ssm...", []string{start, stop + start, stop + yard}, "interrupted"},
+		"typed by the player":    {"..", []string{start, stop + yard}, "interrupted"},
+		"nobody searched":        {".", []string{stop + yard}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			all := ""
+			for _, x := range tc.text {
+				all += x + calm
+			}
+			first := 0
+			if len(tc.text) > 0 {
+				first = len(tc.text[len(tc.text)-1] + calm)
+			}
+			for cut := 0; cut <= first; cut++ { // Every split of the last answer.
+				q, p, _ := liveInbox()
+				i := 0
+				for _, step := range tc.steps {
+					switch step {
+					case 's':
+						q.NoteSearch(q.OutputCursor, "search")
+					case 'd':
+						q.NoteSearch(q.OutputCursor, "dig")
+					case 'm':
+						q.InterruptSearch()
+					default:
+						if i == len(tc.text) {
+							t.Fatal("no text for a step")
+						}
+						text := tc.text[i] + calm
+						i++
+						if i < len(tc.text) {
+							q.OutputCursor++
+							p.Feed(text)
+							continue
+						}
+						for _, part := range []string{text[:cut], text[cut:]} {
+							q.OutputCursor++
+							p.Feed(part)
+						}
+					}
+				}
+				if i != len(tc.text) {
+					t.Fatal("unused text")
+				}
+				got, s := "", q.LastSearch()
+				if s != nil {
+					got = s.Status
+				}
+				if got != tc.want || s != nil && s.Done() != (got == "interrupted" || got == "found" || got == "not_found") {
+					t.Fatalf("cut %d: %+v", cut, s)
+				}
+			}
+		})
+	}
+}

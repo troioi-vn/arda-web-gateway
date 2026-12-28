@@ -91,3 +91,52 @@ func TestEffectExpiryAdmissionAndSession(t *testing.T) {
 		t.Fatal(r.Batch)
 	}
 }
+
+func TestStoneExpiryWithOtherSpells(t *testing.T) {
+	const stone = "Ваша кожа перестала быть твердой, как камень."
+	a := newAgent(t)
+	watch := args{"effect_expired": true}
+	a.settle(restPrompt + "Гость говорит '" + stone + "'\nВаша кожа почти перестала быть твердой, как камень.\n" + stone + " Заметка.\n" + restPrompt)
+	start := a.settle(stone)
+	if r := a.call("read", args{"until": watch}); r.Wake != nil || r.Unread.Through != 0 {
+		t.Fatal("quote, similar or incomplete line triggered expiration", r.Unread)
+	}
+	end := a.settle("\r\n")
+	wait := args{"after": start, "until": watch}
+	r := a.call("read", wait)
+	a.wantWake(r, false, "effect_expired")
+	if r.Wake.Detail != stone || r.Unread.Through != 1 || r.Unread.Events[0].Effect != "закаменеть" {
+		t.Fatal(r.Wake, r.Unread)
+	}
+	if r := a.call("read", args{"after": end, "until": watch}); r.Wake != nil || r.Unread.Through != 1 {
+		t.Fatal(r.Wake, r.Unread)
+	}
+	a.settle(armourLine + "\nВаше тело отяжелело...\n" + restPrompt)
+	r = a.call("read", wait)
+	a.wantWake(r, false, "effect_expired")
+	if r.Unread.Through != 3 || len(r.Unread.Events) != 3 {
+		t.Fatal(r.Unread)
+	}
+	for i, name := range []string{"закаменеть", "доспех", "плавать"} {
+		if e := r.Unread.Events[i]; e.Kind != "effect_expired" || e.Effect != name || e.Count != 1 {
+			t.Fatal(e)
+		}
+	}
+	a.settle(strings.Repeat("Вам хочется есть!\nВам хочется пить!\n", 18) + restPrompt)
+	u := a.call("read", args{}).Unread
+	if u.EvictedEffect == nil || u.EvictedEffect.Effect != "доспех" || len(u.EvictedAlerts) != 2 || u.EvictedAlerts[0].Effect != "закаменеть" || u.EvictedAlerts[1].Effect != "плавать" {
+		t.Fatal(u)
+	}
+	left := a.call("ack", args{"session_id": a.id, "through": 1}).Unread
+	if len(left.EvictedAlerts) != 1 || left.EvictedAlerts[0].Effect != "плавать" || left.EvictedEffect == nil {
+		t.Fatal(left)
+	}
+	a.call("ack", args{"session_id": a.id, "through": u.Through})
+	if r := a.call("read", args{"until": watch}); r.Wake != nil || r.Unread.Through != 0 {
+		t.Fatal(r.Wake, r.Unread)
+	}
+	a.wantWake(a.call("read", wait), false, "effect_expired")
+	if len(a.sent()) != 0 {
+		t.Fatal(a.sent())
+	}
+}

@@ -5,7 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/athanasius/arda-web-gateway/backend/internal/catalog"
 )
 
 const (
@@ -71,9 +72,17 @@ type Snapshot struct {
 	Equipment  map[string]string `json:"equipment,omitempty"`
 	UpdatedAt  string            `json:"updated_at,omitempty"`
 	// The rest describes this moment. It stays in memory, outside SQLite.
-	Position string `json:"position,omitempty" jsonschema:"standing, resting, sleeping, fighting, unconscious or unknown"`
-	Fight    *Fight `json:"fight,omitempty" jsonschema:"Opponent and its condition from the last prompt. Omitted outside a fight."`
-	Room     *Room  `json:"room,omitempty"`
+	Position string `json:"position,omitempty" jsonschema:"standing, sitting, resting, sleeping, fighting, unconscious or unknown. Riding keeps standing, see riding."`
+	// A pointer keeps an explicit false apart from no evidence at all.
+	Riding       *bool  `json:"riding,omitempty" jsonschema:"True on a mount and false after an observed dismount. Omitted when unknown, as after a fight starts, a flight, a forced move, private input or in a new session. Never blocks a send."`
+	RidingSeenAt string `json:"riding_seen_at,omitempty" jsonschema:"UTC time of the line that riding comes from."`
+	// A stun leaves position alone, since callers treat fighting and unconscious differently.
+	Stunned       *bool  `json:"stunned,omitempty" jsonschema:"True after … оглушил вас своим мощным ударом! or Вы беспомощны!, false after Вы пришли в сознание. The game refuses commands for a while, with health left and the fight going on. Not incapacitated, and position stays as it was. Omitted when unknown, as in a new session, after private input, death or HP at zero. Never blocks a send."`
+	StunnedSeenAt string `json:"stunned_seen_at,omitempty" jsonschema:"UTC time of the line that stunned comes from. An old true can mean a missed recovery."`
+	Fight         *Fight `json:"fight,omitempty" jsonschema:"Opponent and its condition from the last prompt. Omitted outside a fight."`
+	Room          *Room  `json:"room,omitempty"`
+	// Room, Location and the rest never come from here.
+	WindowView *WindowView `json:"window_view,omitempty" jsonschema:"The last description in the text is a view through a window, and room is still our own place as last seen. Omitted after the next answer, a move, private input or a disconnect."`
 }
 
 type Delta struct {
@@ -90,6 +99,7 @@ func (d Delta) Empty() bool {
 }
 
 type Parser struct {
+	rules       *catalog.Set
 	inbox       *Inbox
 	skipAlert   bool // A partial line began during private input.
 	ansi        ansiReader
@@ -101,9 +111,18 @@ type Parser struct {
 	searching   string // The action between its start and its result.
 
 	position string
+	mount    mount
+	stun     stun
 	fight    *Fight
 	room     *Room
 	death    deathEvidence
+	view     *WindowView
+	evidence placeEvidence
+	remotes  []RemotePrompt
+	sawView  bool            // Some line of this chunk did.
+	ownText  strings.Builder // The other lines of the chunk.
+	ownStart int             // Where the current block starts in it.
+	viewLine bool            // The current line describes what is behind a window.
 }
 
 func NewParser() *Parser { return &Parser{} }
@@ -167,7 +186,12 @@ func findPrompts(text string) []promptMatch {
 
 // Feed consumes complete lines and prompts. A prompt ends a response even
 // when the next room title starts on the same physical line.
-func (p *Parser) Feed(chunk string) Delta {
+func (p *Parser) Feed(chunk string) Delta { return p.FeedWithCatalog(chunk, nil) }
+
+// FeedWithCatalog uses the snapshot at the terminating newline or prompt.
+// The pending prefix is text only and never generates an event on reload.
+func (p *Parser) FeedWithCatalog(chunk string, rules *catalog.Set) Delta {
+	p.rules = rules
 	fresh := p.ansi.read(chunk)
 	text := styled{p.pending.text + fresh.text, append(p.pending.styles, fresh.styles...)}
 	end := strings.LastIndexByte(text.text, '\n') + 1
@@ -194,6 +218,7 @@ func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 		return Delta{}
 	}
 	delta := Delta{StatusTags: parseStatusTags(cleaned.text), Equipment: parseEquipment(cleaned.text)}
+	p.ownText, p.ownStart, p.sawView = strings.Builder{}, 0, false
 	start := 0
 	for _, match := range prompts {
 		block := cleaned.slice(start, match.start)
@@ -212,10 +237,16 @@ func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 		}
 		delta.Prompt = match.tuple
 		p.endBlock(prompt, &delta)
+		p.ownStart = p.ownText.Len()
 	}
 	rest := cleaned.slice(start, len(cleaned.text))
 	p.block.read(rest.text)
 	p.scanBlock(rest, &delta)
+	if p.sawView {
+		// Neither tags nor equipment may come from behind a window.
+		own := p.ownText.String()
+		delta.StatusTags, delta.Equipment = parseStatusTags(own), parseEquipment(own)
+	}
 	return delta
 }
 
@@ -223,89 +254,16 @@ func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 func (p *Parser) rejectPrompt() {
 	if p.inbox != nil && !p.skipAlert {
 		p.inbox.PromptStatus = PromptStatus{Unsupported: true, LastUnknown: p.inbox.OutputCursor}
+		p.inbox.health.climbLossID = 0
+		p.inbox.target.forget()
 		p.inbox.EndBlock()
 		p.inbox.pony = ponyTrail{}
 	}
-	p.block = blockStart{}
+	p.block, p.view, p.evidence = blockStart{}, nil, placeEvidence{}
 	p.skipAlert, p.death, p.publicTitle, p.roomTitle = false, deathEvidence{}, false, ""
 	if p.room != nil {
 		p.room.invalidate("unsupported_prompt")
 	}
-}
-
-func (p *Parser) endBlock(prompt string, delta *Delta) {
-	if p.inbox != nil && !p.skipAlert {
-		p.inbox.Unsupported = false
-		p.inbox.LastKnown = p.inbox.OutputCursor
-		p.inbox.Resources = delta.Prompt
-		p.inbox.Details = promptDetails(prompt)
-		p.inbox.HasPrompt = true
-		p.inbox.finishRoom()
-		p.inbox.noteHour(prompt)
-		fight := parseFight(prompt)
-		// A kill or a new room can also change who we are facing.
-		p.inbox.finishVision(fight, p.death.name != "" || p.room != nil && p.room.Partial)
-		p.inbox.finishEffects(fight)
-		p.inbox.finishCombat(fight, prompt[0] == '<', p.room != nil && p.room.Partial && p.room.Title != "")
-		p.inbox.EndBlock()
-		p.inbox.rememberOpponent(fight)
-	}
-	p.skipAlert = false
-	next := parseFight(prompt)
-	roomShown := p.room != nil && p.room.Partial && p.room.Title != ""
-	if p.room != nil {
-		// New exits replace the old room, even in the same block.
-		ended := p.fight != nil && next == nil && !p.room.Partial
-		if p.death.name != "" {
-			// scanDeath already marked the room stale at the verdict.
-			confirmed := next == nil && prompt[0] == '<' && p.death.confirmed(p.fight, p.block.attackTarget)
-			if !confirmed || !time.Now().Before(p.room.adjustUntil) || !p.room.removeOne(p.death.name) {
-				p.room.adjustUntil = time.Time{}
-			}
-		} else if ended {
-			// A calm prompt must not hide a more specific verdict or flight.
-			if !p.room.Stale || p.room.StaleReason == "attack_command" {
-				p.room.markStale("fight_ended")
-			}
-			p.room.adjustUntil = time.Time{}
-		}
-		p.room.Partial = false
-	}
-	p.fight, p.death = next, deathEvidence{}
-	p.roomTitle, p.publicTitle = "", false
-	block := p.block
-	if block.helpPage != NoConfirmation && block.confirmation != block.helpPage {
-		// An unfinished page cannot fall back to a generic direct reply.
-		block.confirmation = Conflicting
-	}
-	var page *HelpPage
-	if block.confirmation != Conflicting {
-		page = block.page()
-	}
-	p.block = blockStart{}
-	climb, inconclusive := block.climbReply(roomShown)
-	// искать was answered when it began. Its result is nobody's answer.
-	inconclusive = inconclusive || block.searchEnded && block.confirmation == NoConfirmation && !roomShown
-	if roomShown || next != nil {
-		p.searching = ""
-	}
-	switch {
-	case delta.Prompt.HPCurrent <= 0:
-		p.position = PositionUnconscious
-	case p.fight != nil:
-		p.position = PositionFighting
-	case p.position == PositionFighting && prompt[0] == '>':
-		p.position = ""
-	case p.position == PositionFighting:
-		p.position = PositionStanding
-	case p.position == PositionUnconscious:
-		p.position = "" // Awake again, but the text doesn't say how.
-	}
-	delta.Events = append(delta.Events, Event{Kind: Prompted, Line: prompt, Prompt: *delta.Prompt, Fight: p.fight,
-		Stood: block.stood, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure, LashHit: block.lashHit,
-		Refused: block.refused, Page: page, Climb: climb, Fall: block.fell, SearchBegan: block.searchBegan, Trail: block.trail,
-		Verdict: block.verdict, Reply: climb || block.reply() && !inconclusive, Empty: !block.text,
-		Confirmation: block.confirmation, RecallFailure: block.recallFailure})
 }
 
 // describe adds what the parser knows about this moment.
@@ -314,11 +272,14 @@ func (p *Parser) describe(snapshot *Snapshot) {
 	if snapshot.Position == "" {
 		snapshot.Position = PositionUnknown
 	}
+	p.mount.describe(snapshot)
+	p.stun.describe(snapshot)
 	if p.fight != nil {
 		fight := *p.fight
 		snapshot.Fight = &fight
 	}
 	snapshot.Room = p.room.clone()
+	snapshot.WindowView = p.view // Replaced as a whole, never edited.
 }
 
 func parsePrompt(matched string) *PromptTuple {

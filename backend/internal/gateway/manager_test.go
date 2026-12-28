@@ -51,7 +51,7 @@ func TestBoundedReplayAndSlowReader(t *testing.T) {
 	slow, remove := m.Subscribe()
 	for i := 0; i < 100; i++ {
 		m.mu.Lock()
-		m.output.append(strings.Repeat("x", 1024))
+		m.output.append(Chunk{Text: strings.Repeat("x", 1024)})
 		m.publishLocked("terminal.output", "x")
 		m.mu.Unlock()
 	}

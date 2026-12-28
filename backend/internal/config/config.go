@@ -12,6 +12,7 @@ const defaultShutdownTimeout = 10 * time.Second
 
 type Config struct {
 	PublicOrigin       string
+	PublicCopilot      bool // Public mode only. Local agents use /mcp without a key.
 	MUDHost            string
 	MUDPort            int
 	CharacterName      string
@@ -35,6 +36,7 @@ type Config struct {
 func Load() Config {
 	return Config{
 		PublicOrigin:       os.Getenv("APP_PUBLIC_ORIGIN"),
+		PublicCopilot:      os.Getenv("APP_PUBLIC_COPILOT") != "0",
 		MUDHost:            getenv("MUD_HOST", "86.110.194.3"),
 		MUDPort:            getenvInt("MUD_PORT", 7000),
 		CharacterName:      os.Getenv("APP_CHARACTER_NAME"),

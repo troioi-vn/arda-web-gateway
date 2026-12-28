@@ -52,17 +52,33 @@ func stopBeforeLastReply(a *agent, steps, replies []string, extra string) *batch
 }
 
 const stoneFailure = "Камешек закатилсЯ в вашу обувь и помешал сосредоточитьсЯ."
+const coughLine = "Вы закашлЯлись на середине фразы, заклинание сорвано..."
+const swimEnded = "Ваше тело отЯжелело...\n"
 const fizzleLine = "На середине фразы волшебнаЯ сила покинула вас."
 const noMagic = "Вы не находитесь под действием какой-либо магии."
 
 func TestBatchLateRecall(t *testing.T) {
 	for _, tc := range []struct{ name, reply, outcome string }{
+		{"already", alreadyLine, "recall_already"},
+		{"blind", blindLine, "recall_unconfirmed"},
+		{"ambient blind", "\n" + blindLine, ""},
+		{"quoted blind", "Гость говорит 'Ваши глаза ничего не видЯт!'\n", ""},
+		{"quoted already", "Гость говорит 'Вы уже на месте.'\n", ""},
+		{"mixed already", alreadyLine + room("Сад."), ""},
+		{"mixed blind", blindLine + alreadyLine, ""},
 		{"fresh room", room("Дом."), "recall_room"},
 		{"blocked", "\n" + recallDenied + "\n", "recall_blocked"},
 		{"stone", stoneFailure + "\n", "recall_fizzled"},
 		{"quoted stone", "Гость говорит '" + stoneFailure + "'\n", ""},
 		{"ambient stone", "\n" + stoneFailure + "\n", ""},
 		{"fizzle", fizzleLine + "\n", "recall_fizzled"},
+		{"cough", coughLine + "\n", "recall_fizzled"},
+		{"cough and expired spell", coughLine + "\n" + swimEnded, "recall_fizzled"},
+		{"expired spell", swimEnded, ""},
+		{"expired spell and cough", swimEnded + coughLine + "\n", ""},
+		{"quoted cough", "Гость говорит '" + coughLine + "'\n", ""},
+		{"cough and speech", coughLine + "\nГость говорит 'Привет.'\n", ""},
+		{"cough and room", coughLine + "\n" + swimEnded + room("Двор."), ""},
 		{"generic fizzle", "Не удалось.\n", ""},
 		{"quoted fizzle", "Гость говорит '" + fizzleLine + "'\n", ""},
 		{"mixed fizzle", fizzleLine + "\n" + room("Камень."), ""},
@@ -155,6 +171,31 @@ func TestImmediateFizzleStopsRecall(t *testing.T) {
 	}
 }
 
+// The report of 28 December: a spell ran out in the same pulse. Its event must
+// survive, whether or not the client also asked to stop on it.
+func TestCoughWithExpiredSpell(t *testing.T) {
+	for reason, stop := range map[string]args{"move_blocked": {"move_blocked": true}, "effect_expired": {"move_blocked": true, "effect_expired": true}} {
+		t.Run(reason, func(t *testing.T) {
+			a := newAgent(t)
+			a.settle(room("Двор.") + cancelPrompt)
+			a.upstream.SetResponse(recallCmd, coughLine+"\n"+swimEnded+"\n"+cancelPrompt)
+			r := a.call("send", args{"session_id": a.id, "commands": []string{recallCmd, "вверх"}, "wait_ms": 1500, "stop_on": stop})
+			b := r.Batch
+			if b.ReplyPending || b.Completed || r.TimedOut || b.ReplyOutcome != "recall_fizzled" || !slices.Equal(b.Reasons, []string{reason}) ||
+				!slices.Equal(b.Dropped, []string{"вверх"}) || !slices.Equal(a.sent(), []string{recallCmd}) {
+				t.Fatal(b)
+			}
+			if u := r.Unread; u == nil || len(u.Events) != 1 || u.Events[0].Kind != "effect_expired" || u.Events[0].Effect != "плавать" {
+				t.Fatal(r.Unread)
+			}
+			if r.State.Room == nil || r.State.Room.Title != "Двор." || !r.State.Room.Stale {
+				t.Fatal(r.State.Room)
+			}
+			a.upstream.AssertNoCommand(t, 100*time.Millisecond)
+		})
+	}
+}
+
 func TestStoneFailureThenRecallRoom(t *testing.T) {
 	a := newAgent(t)
 	a.settle(room("Двор.") + cancelPrompt)
@@ -176,7 +217,7 @@ func TestStoneFailureThenRecallRoom(t *testing.T) {
 
 func TestOldSpellFailureCannotConfirmRecall(t *testing.T) {
 	a := newAgent(t)
-	a.settle(cancelPrompt)
+	a.settle(room("Двор.") + cancelPrompt)
 	const prior = "колд освежить"
 	a.upstream.SetResponse(prior, "")
 	a.call("send", args{"session_id": a.id, "command": prior})
@@ -186,6 +227,10 @@ func TestOldSpellFailureCannotConfirmRecall(t *testing.T) {
 	token := timedStep(a, recallCmd, fizzleLine+"\n"+cancelPrompt, "unmatched_prompt")
 	if r := a.call("read", args{"reply_token": token}); r.ReplyStatus != "pending" || r.ReplyOutcome != "" {
 		t.Fatal(r)
+	}
+	// Nor does it say that the recall left us where we were.
+	if room := a.call("read", args{}).State.Room; room == nil || room.StaleReason != "recall_unconfirmed" {
+		t.Fatal(room)
 	}
 	a.push(room("Дом.") + cancelPrompt)
 	if r := a.call("read", args{"reply_token": token, "wait_ms": 1200}); r.ReplyStatus != "matched" || r.ReplyOutcome != "recall_room" {
@@ -295,6 +340,9 @@ func TestBareAttackStopsWithoutConfirmation(t *testing.T) {
 		name, before, command, reply, want string
 		stop                               args
 	}{
+		{"short target", restPrompt, "убить ель", prompt(90, 70, "Ель:ранена"), "attack_unconfirmed", args{}},
+		{"eye attacker", restPrompt, "убить снага", prompt(90, 70, "Снага:ранен"), "attack_unconfirmed", args{}},
+		{"slime", restPrompt, "убить слизень", prompt(90, 70, "Слизень:ранен"), "attack_unconfirmed", args{}},
 		{"first prompt alone", restPrompt, "убить осина", fight, "attack_unconfirmed", args{"fled": true}},
 		{"same packet", restPrompt, "убить осина", fight + "\nВетка осины больно бьет вас по руке.\nУдаром лезвиЯ вы разрезаете корЯвую осину!\n\n" + tick, "attack_unconfirmed", args{"fled": true}},
 		{"later text looks direct", restPrompt, "убить осина", fight + "Удар.\n" + tick, "attack_unconfirmed", args{}},
@@ -325,6 +373,14 @@ func TestBareAttackStopsWithoutConfirmation(t *testing.T) {
 	}
 }
 
+func chunksOf(parts ...string) []gateway.Chunk {
+	var chunks []gateway.Chunk
+	for _, s := range parts {
+		chunks = append(chunks, gateway.Chunk{Text: s})
+	}
+	return chunks
+}
+
 func TestBareAttackNeedsPublicBaselineAndFreshPrompt(t *testing.T) {
 	fight := prompt(250, 66, "Корявая осина:раненa")
 	for _, tc := range []struct {
@@ -341,7 +397,7 @@ func TestBareAttackNeedsPublicBaselineAndFreshPrompt(t *testing.T) {
 		{"prior step", []string{restPrompt, "Ответ.\n" + restPrompt, fight}, 2, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, log := replay(gateway.Output{History: tc.history, PrivateThrough: tc.private}, 0, nil)
+			_, log := replay(gateway.Output{History: chunksOf(tc.history...), PrivateThrough: tc.private}, 0, nil)
 			if got := log.bareAttack("убить осина", tc.dispatch); got != tc.want {
 				t.Fatalf("got %v, log %+v", got, log)
 			}
