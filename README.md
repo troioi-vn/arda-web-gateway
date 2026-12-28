@@ -18,7 +18,8 @@ every one of them in your terminal.
 1. [Open the terminal](https://mud.troioi.top/) and click **Подключиться** (Connect).
 2. At `Viberite kodirovku`, enter **`1`** for Windows-1251. You should now see Cyrillic.
 3. Enter your character name in Latin letters, or type `NEW` to create one.
-   Choose **`A`** for ANSI colors if prompted. Press Enter at `Нажмите [ВВОД]`.
+   If the game stops at a picture after your password, it is waiting for a color
+   choice: enter **`A`** for ANSI colors. Press Enter at `Нажмите [ВВОД]`.
 4. Try `смотреть` (look around), `очки` (character stats) or `справка начало` (beginner help).
 
 > [!IMPORTANT]
