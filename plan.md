@@ -54,9 +54,20 @@ and discard pending input. Use a single process with no persistent state.
 - Revocation takes the [seat](backend/internal/gateway/seat.go) away. The writer
   checks the seat under the manager lock just before each line, so nothing the agent
   queued leaves after the player's click. Waiting calls end at once.
-- The copilot has read, send and ack. Connecting, login and disconnecting belong
-  to the player. Withhold private text from every agent read, including older
-  chunks, and refuse agent lines while input is private.
+- The copilot has read, send, ack and connect. Disconnecting belongs to the player.
+  Withhold private text from every agent read, including older chunks, and
+  refuse ordinary agent lines while input is private.
+- A password from the copilot has its own argument. The gateway
+  [numbers hidden prompts](backend/internal/gateway/hidden.go) and the writer allows one
+  answer to each. Two people can type at once, and a second line would arrive after
+  login as a visible command. Drop the slower line and say so. Clear a half-typed
+  password in the browser too.
+- Replace the hidden text with its kind: password, new, repeat or unknown. Arda asks
+  for the password on the same line as the name, so start a fresh line after each send.
+  In the game trust only the server's echo signal, since players can write «пароль:».
+- We have no record of Arda's reply to a wrong password or its registration screens.
+  Treat the same question again, a return to the name prompt and a hang-up as a refusal.
+  Never resend a refused password. Stop a link after three. Keep a seeded hash, not the line.
 - After the last tab closes, copilot calls extend the 90 seconds to at most ten
   minutes from that moment. Calls cannot move this limit.
 - The MCP SDK rejects a public Host arriving over loopback as DNS rebinding.
@@ -69,7 +80,8 @@ simulated upstream sockets. Rejoin by cookie, reject stale IDs and foreign
 origins, expire just the closed browser and verify local-only routes are absent.
 Give both visitors a copilot. Check foreign, guessed, expired, replaced and
 revoked keys, revocation with queued lines, private input and a closed tab.
-[Copilot tests](backend/internal/httpapi/copilot_test.go) cover these.
+[Copilot tests](backend/internal/httpapi/copilot_test.go) cover these. [Login tests](backend/internal/httpapi/copilot_login_test.go)
+cover login, registration, refusals, simultaneous answers and traces of the password.
 
 ## Shared MCP session
 

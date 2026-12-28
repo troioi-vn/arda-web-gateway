@@ -14,6 +14,7 @@ export function useTerminal() {
   const [privateInput, setPrivateInput] = useState(false);
   // Undefined when this gateway offers no copilots.
   const [copilot, setCopilot] = useState<CopilotState>();
+  const [hiddenByCopilot, setHiddenByCopilot] = useState(0); // Counts hidden lines from the copilot.
   const [copilotUntil, setCopilotUntil] = useState("");
 
   function append(text: string) {
@@ -78,13 +79,18 @@ export function useTerminal() {
             append(event.text);
             break;
           case "queue.accepted":
+            if (event.text === "MCP › [скрытая строка]") setHiddenByCopilot((n) => n + 1);
             if (event.text.startsWith("MCP › ")) append(`\n\x1b[36m${event.text}\x1b[0m\n`);
             break;
           case "queue.repeat_warning":
             append(`\n· ${event.text} ·\n`);
             break;
           case "queue.rejected":
-            setError("Очередь заполнена. Повтори команду позже.");
+            setError(
+              event.queue_reject_code === "INPUT_ANSWERED"
+                ? "Копайлот уже ответил на этот запрос. Твоя строка не отправлена."
+                : "Очередь заполнена. Повтори команду позже.",
+            );
             break;
           case "queue.send_failed":
             setError("Не удалось отправить команду. Проверь соединение.");
@@ -99,5 +105,5 @@ export function useTerminal() {
     };
   }, []);
 
-  return { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil };
+  return { ready, connected, queue, session, output, error, setError, append, privateInput, copilot, copilotUntil, hiddenByCopilot };
 }

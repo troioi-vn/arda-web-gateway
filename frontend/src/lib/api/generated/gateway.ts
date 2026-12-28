@@ -547,7 +547,7 @@ export const postSuggestionsCancel = async ( options?: RequestInit): Promise<pos
 
 
 /**
- * A route must fit in the remaining queue slots. Rejection queues no steps. Local gameplay also rejects any route that would reach 45 identical consecutive sends, including pending reservations. HTTP 429 REPEAT_LIMIT is a stop. Never retry automatically. The public terminal is unaffected.
+ * A route must fit in the remaining queue slots. Rejection queues no steps. Local gameplay also rejects any route that would reach 45 identical consecutive sends, including pending reservations. HTTP 429 REPEAT_LIMIT is a stop. Never retry automatically. The public terminal is unaffected. HTTP 409 INPUT_ANSWERED refuses a literal line typed for a hidden prompt that the copilot has just answered.
 
  * @summary Queue a line or a space-separated route in order
  */

@@ -7,10 +7,15 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * INPUT_ANSWERED means that the copilot had already answered the hidden prompt, so the player's line was dropped instead of reaching the game as a visible command.
+
+ */
 export type QueueRejectedEventQueueRejectCode = typeof QueueRejectedEventQueueRejectCode[keyof typeof QueueRejectedEventQueueRejectCode];
 
 
 // eslint-disable-next-line @typescript-eslint/no-redeclare
 export const QueueRejectedEventQueueRejectCode = {
   QUEUE_FULL: 'QUEUE_FULL',
+  INPUT_ANSWERED: 'INPUT_ANSWERED',
 } as const;

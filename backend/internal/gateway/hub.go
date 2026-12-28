@@ -43,9 +43,20 @@ func (m *Manager) eventLocked(kind, text string) TerminalEvent {
 		event.CopilotUntil = m.copilot.Until.UTC().Format(time.RFC3339)
 	}
 	if kind == "queue.rejected" {
-		event.QueueRejectCode = "QUEUE_FULL"
+		event.QueueRejectCode = rejectFull
 	}
 	return event
+}
+
+const (
+	rejectFull     = "QUEUE_FULL"
+	rejectAnswered = "INPUT_ANSWERED"
+)
+
+func (m *Manager) rejectLocked(code, text string) {
+	event := m.eventLocked("queue.rejected", text)
+	event.QueueRejectCode = code
+	m.broadcastLocked(event)
 }
 
 func (m *Manager) publishLocked(kind, text string) {
@@ -170,6 +181,7 @@ func (t *transcript) append(chunk Chunk) {
 }
 
 type Output struct {
+	Hidden *HiddenInput // Public gateway only.
 	state.PromptStatus
 	PrivateThrough   int64
 	Status           Status
@@ -268,6 +280,7 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 		text = publicChunks(t.chunks[offset:])
 	}
 	return Output{
+		Hidden:         m.hiddenLocked(),
 		PromptStatus:   m.session.inbox.PromptStatus,
 		PrivateThrough: m.session.privateThrough,
 		Status:         m.statusLocked(), Text: text,
@@ -290,7 +303,8 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 
 // ReadWindow waits for a bounded burst of output. It never consumes data
 // for another reader. The caller's deadline also bounds the quiet period.
-// Without ready, any new output will do.
+// Without ready, any new output will do. A local reader returns at once from a
+// hidden prompt. A copilot can wait there, since it sees what the prompt asks.
 func (m *Manager) ReadWindow(ctx context.Context, after int64, quiet time.Duration, ready func(Output) bool) Output {
 	for {
 		out, changed := m.Observe(after)
@@ -299,7 +313,7 @@ func (m *Manager) ReadWindow(ctx context.Context, after int64, quiet time.Durati
 		if ready != nil {
 			done = ready(out)
 		}
-		if !out.Status.Connected || (ready != nil && out.Status.PrivateInput) || out.Truncated || ctx.Err() != nil {
+		if !out.Status.Connected || (ready != nil && out.Status.PrivateInput && out.Hidden == nil) || out.Truncated || ctx.Err() != nil {
 			return out
 		}
 		var settled <-chan time.Time

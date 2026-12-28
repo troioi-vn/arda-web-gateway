@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"hash/maphash"
 	"slices"
 	"time"
 )
@@ -19,11 +20,17 @@ var ErrSeatRevoked = errors.New("this copilot link was revoked or has expired. L
 type Seat struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// Under Manager.mu. They stop an agent that keeps trying passwords, even over
+	// several connections. The password itself is never kept.
+	seed        maphash.Seed
+	refusals    int
+	refusedHash uint64
 }
 
 func NewSeat() *Seat {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Seat{ctx: ctx, cancel: cancel}
+	return &Seat{ctx: ctx, cancel: cancel, seed: maphash.MakeSeed()}
 }
 
 func (s *Seat) Revoked() bool { return s != nil && s.ctx.Err() != nil }

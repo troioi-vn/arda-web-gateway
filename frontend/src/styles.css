@@ -286,11 +286,16 @@ pre {
   gap: 8px;
   margin-top: 12px;
 }
-.copilot .link input {
-  flex: 1 1 180px;
+.copilot .link textarea {
+  flex: 1 1 100%;
   padding: 8px 10px;
+  font: inherit;
   font-size: 13px;
-  text-overflow: ellipsis;
+  line-height: 1.45;
+  color: inherit;
+  background: transparent;
+  resize: vertical;
+  overflow-wrap: anywhere;
   border: 1px solid var(--rule);
   border-radius: 6px;
 }

@@ -15,6 +15,8 @@ export interface QueueRejectedEvent {
   text: string;
   queue_depth: number;
   queue_max: number;
+  /** INPUT_ANSWERED means that the copilot had already answered the hidden prompt, so the player's line was dropped instead of reaching the game as a visible command.
+ */
   queue_reject_code: QueueRejectedEventQueueRejectCode;
   timestamp: string;
 }

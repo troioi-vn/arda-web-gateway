@@ -37,15 +37,19 @@ You play. The copilot is connected to the same session through
 [MCP](https://modelcontextprotocol.io/), reads the same output, warns you, explains
 or translates, and sends a command when that helps.
 
-1. Log in yourself. The copilot can't see your password or anything else you type privately.
-2. Click **Копайлот**, copy the link and give it to your agent, for example Claude Code.
-   The link opens [instructions written for the agent](https://mud.troioi.top/copilot).
-3. Ask for something small first.
+1. Open the terminal and click **Подключить копайлота**. The game connects by itself.
+   Already playing? The button is **Копайлот** at the top.
+2. Copy the message and paste it to your agent, for example Claude Code. Its link opens
+   [instructions written for the agent](https://mud.troioi.top/copilot).
+3. The agent logs in, or creates a character with you. If it has no password,
+   type yours in the terminal and keep it out of the chat.
+4. Ask for something small first.
 
 > Look around with `смотреть`. Translate the room description and tell me
 > which exits you can see. Stay where you are.
 
-You'll see `MCP › смотреть` in your terminal. Disconnect the copilot from
+You'll see `MCP › смотреть` in your terminal. A password from the agent shows
+only as `MCP › [скрытая строка]`. What you type privately stays hidden from it. Disconnect the copilot from
 the same panel whenever you like. Its unsent commands are dropped.
 
 **The link is a key to your character.** Give it only to your own agent. It works

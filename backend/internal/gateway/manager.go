@@ -97,7 +97,8 @@ type session struct {
 	conn           net.Conn
 	privateInput   bool
 	privateThrough int64 // Last output chunk excluded from condition checks.
-	entering       bool  // Login menu and pager, before the first game prompt.
+	hidden         hiddenPrompt
+	entering       bool // Login menu and pager, before the first game prompt.
 	lastActivity   time.Time
 	queue          *CommandQueue
 	inbox          state.Inbox // Populated only by the local terminal parser.
@@ -117,6 +118,12 @@ func NewManager(interval time.Duration, depth int, logger *slog.Logger, metrics 
 }
 
 func (m *Manager) Connect(host string, port int) (Status, error) {
+	return m.ConnectSeat(nil, host, port)
+}
+
+// ConnectSeat dials for a copilot. The link can be revoked while the dial is
+// under way, so check it again before anything appears in the player's terminal.
+func (m *Manager) ConnectSeat(seat *Seat, host string, port int) (Status, error) {
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
 	if st := m.Status(); st.Connected {
@@ -130,6 +137,10 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if seat.Revoked() {
+		_ = conn.Close()
+		return Status{}, ErrSeatRevoked
+	}
 	id := uuid.NewString()
 	// Each worker captures its own socket. A delayed write can never reach a new character.
 	var writing *Ticket
@@ -148,6 +159,9 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		defer m.mu.Unlock()
 		if m.session.conn == conn {
 			m.writtenLocked(writing)
+			if writing.hidden != 0 && writing.seat != nil {
+				m.publishLocked("queue.accepted", "MCP › [скрытая строка]")
+			}
 			m.publishLocked("session.status", "")
 		}
 		return nil
@@ -165,7 +179,15 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		if m.session.conn != conn {
 			return false
 		}
-		if t.seat.Revoked() || t.seat != nil && m.session.privateInput || t.series != nil && t.series.cut != nil {
+		h := &m.session.hidden
+		if h.vetoes(t) {
+			if t.seat == nil {
+				m.rejectLocked(rejectAnswered, "the copilot has already answered this prompt")
+			}
+			m.publishLocked("session.status", "")
+			return false
+		}
+		if t.seat.Revoked() || t.seat != nil && t.hidden == 0 && m.session.privateInput || t.series != nil && t.series.cut != nil {
 			t.repeatKey = 0
 			m.publishLocked("session.status", "")
 			return false
@@ -186,6 +208,13 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 			}
 		}
 		writing = t
+		if m.session.privateInput {
+			h.leaving(t)
+		} else {
+			h.accept(false) // A menu choice after the password. The game let us in.
+			// Arda asks for the password on the line that held the name prompt.
+			h.tail, h.since = "", ""
+		}
 		m.session.inbox.EndSpeech()
 		intent := &t.intent
 		intent.Cursor = m.output.cursor
@@ -238,6 +267,7 @@ func (m *Manager) DisconnectSession(expected string) (Status, int, error) {
 	m.session.inbox.EndSession()
 	m.session.conn = nil
 	m.session.privateInput = false
+	m.session.hidden.asks, m.session.hidden.open = "", false
 	m.session.lastActivity = time.Now().UTC()
 	m.output.signal()
 	m.mu.Unlock()
@@ -275,6 +305,7 @@ type Receipt struct {
 	PendingStops   []state.Hazard
 	Vision         string
 	Cursor         int64
+	LoggingIn      bool // No game prompt yet on this connection.
 	Queued         int
 	Tickets        []*Ticket
 	Lines          []string // One per ticket, after routes were split.
@@ -379,9 +410,14 @@ func route(line string) []string {
 	return []string{line}
 }
 
+func validLine(line string) bool {
+	_, err := charmap.Windows1251.NewEncoder().String(line)
+	return err == nil && utf8.RuneCountInString(line) <= 512 && strings.IndexFunc(line, unicode.IsControl) < 0
+}
+
 func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal bool) ([]string, Receipt, error) {
 	s := &m.session
-	receipt := Receipt{Status: m.statusLocked(), Cursor: m.output.cursor}
+	receipt := Receipt{Status: m.statusLocked(), Cursor: m.output.cursor, LoggingIn: !s.inbox.HasPrompt}
 	if s.conn == nil || expected != "" && expected != s.id {
 		return nil, receipt, ErrSessionNotConnected
 	}
@@ -397,10 +433,7 @@ func (m *Manager) planLocked(expected string, lines []string, fromMCP, literal b
 	}
 	var commands []string
 	for _, line := range lines {
-		if utf8.RuneCountInString(line) > 512 || strings.IndexFunc(line, unicode.IsControl) >= 0 {
-			return nil, receipt, ErrInvalidCommand
-		}
-		if _, err := charmap.Windows1251.NewEncoder().String(line); err != nil {
+		if !validLine(line) {
 			return nil, receipt, ErrInvalidCommand
 		}
 		if literal || s.privateInput {
@@ -426,6 +459,9 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 		return receipt, err
 	}
 	s := &m.session
+	if m.Public && !fromMCP && literal && !s.privateInput && time.Since(s.hidden.agentsAt) < lateAnswer {
+		return receipt, ErrHiddenAnswered
+	}
 	var keys []uint64
 	if s.inbox.HasPrompt && !s.privateInput && !literal && (fromMCP || !m.Public) {
 		keys, err = s.repeatKeys(commands)
@@ -446,6 +482,9 @@ func (m *Manager) enqueue(expected string, lines []string, fromMCP, literal bool
 	}
 	for _, t := range tickets {
 		t.seat = seat
+		if m.Public && s.privateInput {
+			t.hidden = s.hidden.id
+		}
 	}
 	if fromMCP && guard == nil {
 		joinSeries(tickets, commands)
@@ -515,6 +554,9 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 				prompt = prompt[strings.LastIndexByte(prompt, '\n')+1:]
 			}
 			private := filter.PrivateInput || passwordPrompt.MatchString(PlainText(prompt))
+			if m.Public {
+				m.session.hidden.hear(text, m.session.privateInput, private, filter.PrivateInput)
+			}
 			if private || filter.privateData {
 				m.output.silent = nil
 				if m.output.latest != nil {
@@ -565,6 +607,7 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 					m.output.heard(m.session.inbox.Prompts - before)
 					if m.session.inbox.HasPrompt {
 						m.session.entering = false
+						m.session.hidden.accept(true)
 					}
 				}
 				m.output.append(chunk)
@@ -580,6 +623,12 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				m.logger.Warn("upstream read failed", "error", err)
 			}
+			// The game may answer a wrong password by hanging up.
+			m.mu.Lock()
+			if m.session.conn == conn {
+				m.session.hidden.refuse()
+			}
+			m.mu.Unlock()
 			return
 		}
 	}
