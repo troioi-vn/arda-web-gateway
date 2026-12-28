@@ -81,6 +81,8 @@ type Snapshot struct {
 	StunnedSeenAt string `json:"stunned_seen_at,omitempty" jsonschema:"UTC time of the line that stunned comes from. An old true can mean a missed recovery."`
 	Fight         *Fight `json:"fight,omitempty" jsonschema:"Opponent and its condition from the last prompt. Omitted outside a fight."`
 	Room          *Room  `json:"room,omitempty"`
+	// Room, Location and the rest never come from here.
+	WindowView *WindowView `json:"window_view,omitempty" jsonschema:"The last description in the text is a view through a window, and room is still our own place as last seen. Omitted after the next answer, a move, private input or a disconnect."`
 }
 
 type Delta struct {
@@ -114,6 +116,13 @@ type Parser struct {
 	fight    *Fight
 	room     *Room
 	death    deathEvidence
+	view     *WindowView
+	evidence placeEvidence
+	remotes  []RemotePrompt
+	sawView  bool            // Some line of this chunk did.
+	ownText  strings.Builder // The other lines of the chunk.
+	ownStart int             // Where the current block starts in it.
+	viewLine bool            // The current line describes what is behind a window.
 }
 
 func NewParser() *Parser { return &Parser{} }
@@ -209,6 +218,7 @@ func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 		return Delta{}
 	}
 	delta := Delta{StatusTags: parseStatusTags(cleaned.text), Equipment: parseEquipment(cleaned.text)}
+	p.ownText, p.ownStart, p.sawView = strings.Builder{}, 0, false
 	start := 0
 	for _, match := range prompts {
 		block := cleaned.slice(start, match.start)
@@ -227,10 +237,16 @@ func (p *Parser) parseClean(cleaned styled, prompts []promptMatch) Delta {
 		}
 		delta.Prompt = match.tuple
 		p.endBlock(prompt, &delta)
+		p.ownStart = p.ownText.Len()
 	}
 	rest := cleaned.slice(start, len(cleaned.text))
 	p.block.read(rest.text)
 	p.scanBlock(rest, &delta)
+	if p.sawView {
+		// Neither tags nor equipment may come from behind a window.
+		own := p.ownText.String()
+		delta.StatusTags, delta.Equipment = parseStatusTags(own), parseEquipment(own)
+	}
 	return delta
 }
 
@@ -239,10 +255,11 @@ func (p *Parser) rejectPrompt() {
 	if p.inbox != nil && !p.skipAlert {
 		p.inbox.PromptStatus = PromptStatus{Unsupported: true, LastUnknown: p.inbox.OutputCursor}
 		p.inbox.health.climbLossID = 0
+		p.inbox.target.forget()
 		p.inbox.EndBlock()
 		p.inbox.pony = ponyTrail{}
 	}
-	p.block = blockStart{}
+	p.block, p.view, p.evidence = blockStart{}, nil, placeEvidence{}
 	p.skipAlert, p.death, p.publicTitle, p.roomTitle = false, deathEvidence{}, false, ""
 	if p.room != nil {
 		p.room.invalidate("unsupported_prompt")
@@ -262,6 +279,7 @@ func (p *Parser) describe(snapshot *Snapshot) {
 		snapshot.Fight = &fight
 	}
 	snapshot.Room = p.room.clone()
+	snapshot.WindowView = p.view // Replaced as a whole, never edited.
 }
 
 func parsePrompt(matched string) *PromptTuple {

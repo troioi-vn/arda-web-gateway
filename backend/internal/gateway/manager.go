@@ -66,6 +66,7 @@ type Manager struct {
 	// Set before Connect. Only local game actions reach the state parser.
 	Catalog  *catalog.Store
 	OnAction func(sessionID string, moving bool, target string) state.ActionBoundary
+	OnAsk    func(sessionID string, ask state.Ask) // Every public line, after OnAction.
 
 	// Serialize dial and teardown without blocking status reads during network I/O.
 	lifecycle     sync.Mutex
@@ -170,7 +171,8 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		if t.guard != nil && t.guard.Fight {
 			// The reader feeds the inbox under this same lock, so no parsed
 			// prompt can slip in between this check and the write.
-			if t.refusal = m.session.inbox.FightDoubt(); t.refusal != "" {
+			t.refusal, t.detail = t.guard.doubt(m.session.inbox.Target(), m.session.inbox.FightDoubt())
+			if t.refusal != "" {
 				t.repeatKey = 0
 				m.publishLocked("session.status", "")
 				return false
@@ -183,7 +185,12 @@ func (m *Manager) Connect(host string, port int) (Status, error) {
 		if !m.session.privateInput && !m.session.entering {
 			if m.OnAction != nil && m.session.inbox.HasPrompt {
 				boundary := m.OnAction(id, intent.Moves(), target)
-				m.session.inbox.NoteNavigation(intent.Navigation(), boundary)
+				action := intent.Navigation()
+				action.AfterCast = m.output.owesSpell()
+				m.session.inbox.NoteNavigation(action, boundary)
+			}
+			if m.OnAsk != nil {
+				m.OnAsk(id, intent.Ask())
 			}
 			if action := intent.SearchAction(); action != "" {
 				m.session.inbox.NoteSearch(intent.Cursor, action)
@@ -286,8 +293,19 @@ type StepGuard struct {
 	After   int64
 	Hazards state.HazardSet
 	Done    <-chan struct{}
-	Fight   bool // The line may leave only while a fight is known to be on.
+	Fight   bool  // The line may leave only while a fight is known to be on.
+	Target  int64 // And only while it is with this opponent, see state.Target. Zero for any.
 }
+
+func (g StepGuard) doubt(target state.Target, fight string) (reason, detail string) {
+	if g.Target == 0 {
+		return fight, ""
+	}
+	return target.Doubt(g.Target, fight)
+}
+
+// Doubt applies the writer's own rule to an observation. Only the writer decides.
+func (g StepGuard) Doubt(o Output) (reason, detail string) { return g.doubt(o.Target, o.FightDoubt) }
 
 func (g StepGuard) blocked(inbox *state.Inbox) bool {
 	select {
@@ -523,7 +541,9 @@ func (m *Manager) readUpstream(id string, conn net.Conn) {
 						inbox.OutputCursor = m.output.cursor + 1
 					}
 					before := m.session.inbox.Prompts
+					m.session.inbox.Remotes = nil
 					m.onTerminal(id, chunk, inbox)
+					chunk.Remotes = m.session.inbox.Remotes
 					m.output.heard(m.session.inbox.Prompts - before)
 					if m.session.inbox.HasPrompt {
 						m.session.entering = false

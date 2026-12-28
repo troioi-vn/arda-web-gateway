@@ -12,6 +12,14 @@ const (
 	secondHand = "< второе оружие >   (О) (Светится белым)(*Волшебное*)хрустальный кинжал\n"
 	buckler    = "<     щит       >   стальной щит\n"
 	dualKit    = ownKit + mainHand + secondHand
+	noMain     = "<   оружие      >    --- \n"
+	noSecond   = "< второе оружие >    --- \n"
+	noShield   = "<   щит         >    --- \n"
+	noHeld     = "< зажато в руке >    --- \n"
+	noThrown   = "< метательное   >    --- \n"
+	// The order of the report from 28.12, 01:15 UTC.
+	fullDual   = ownKit + noShield + mainHand + noHeld + secondHand + noThrown
+	fullSingle = ownKit + noShield + mainHand + noHeld + noSecond + noThrown
 	armed      = "Вы взяли в руки арнорский палаш.\n"
 )
 
@@ -46,6 +54,34 @@ func TestWeaponEvidence(t *testing.T) {
 		{"repeat single", ownKit + mainHand, knocked + armed + ownKit + mainHand, true},
 		{"changed kit", ownKit + mainHand, ownKit + secondHand + compact + "\n" + ownKit + mainHand, false},
 		{"repeat then verified", "", knocked + dualKit, true},
+		{"all slots, two blades", "", fullDual, true},
+		{"all slots, repeated loss", fullDual, knocked + knocked + fullDual, true},
+		{"all slots, shield", "", ownKit + buckler + mainHand + noHeld + noSecond + noThrown, true},
+		{"all slots, one blade, kit unknown", "", fullSingle, false},
+		{"all slots, one blade twice", "", fullSingle + compact + "\n" + fullSingle, false},
+		{"all slots, one blade of two", fullDual, fullSingle, false},
+		{"all slots, one blade of a shield pair", ownKit + buckler + mainHand + noSecond, fullSingle, false},
+		{"all slots, one blade of one", fullSingle, fullSingle, true},
+		{"all slots, main hand empty", fullDual, ownKit + noShield + noMain + secondHand, false},
+		{"all slots, only a shield", "", ownKit + buckler + noMain + noSecond, false},
+		{"all slots, both hands empty", "", ownKit + noShield + noMain + noSecond, false},
+		{"empty and filled second", "", ownKit + mainHand + noSecond + secondHand, false},
+		{"filled and empty second", "", dualKit + noSecond, false},
+		{"empty and filled main", "", ownKit + noMain + mainHand + secondHand, false},
+		{"empty shield twice", "", ownKit + noShield + dualKit[len(ownKit):] + noShield, false},
+		{"two dashes", "", ownKit + mainHand + "<   щит         >    -- \n" + secondHand, false},
+		{"four dashes", "", ownKit + mainHand + "<   щит         >    ---- \n" + secondHand, false},
+		{"dashes and a word", "", ownKit + mainHand + "< второе оружие >    --- кинжал\n", false},
+		{"flagged dashes", "", ownKit + mainHand + "<   щит         >   (О) ---\n" + secondHand, false},
+		{"no slot name", "", ownKit + mainHand + "<               >    --- \n" + secondHand, false},
+		{"bare dashes", "", ownKit + mainHand + "---\n" + secondHand, false},
+		{"all slots, interrupted", "", ownKit + noShield + mainHand + "Гость говорит 'привет'\n" + noHeld + secondHand, false},
+		{"all slots, foreign", "", "На Госте надето:\n" + fullDual[len(ownKit):], false},
+		{"all slots, separate pages", "", ownKit + noShield + mainHand + noSecond + compact + "\n" + ownKit + noShield + noMain + secondHand, false},
+		{"all slots before the loss", fullDual, "", false},
+		{"loss inside all slots", "", ownKit + noShield + mainHand + knocked + noHeld + secondHand, false},
+		{"loss after all slots", "", fullDual + knocked, false},
+		{"all slots, bad prompt", "", fullDual + unknown + "\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := NewParser()
@@ -60,7 +96,16 @@ func TestWeaponEvidence(t *testing.T) {
 }
 
 func TestWeaponPageFragments(t *testing.T) {
-	page := ownKit + "\x1b[33m" + mainHand + "\x1b[0m" + secondHand + compact
+	for _, page := range []string{
+		ownKit + "\x1b[33m" + mainHand + "\x1b[0m" + secondHand + compact,
+		ownKit + noShield + "\x1b[33m" + mainHand + "\x1b[0m" + noHeld + secondHand + noThrown + compact,
+	} {
+		testWeaponPageFragments(t, page)
+	}
+}
+
+func testWeaponPageFragments(t *testing.T, page string) {
+	t.Helper()
 	for i := 0; i < len(page); i++ {
 		p := NewParser()
 		q := &Inbox{}

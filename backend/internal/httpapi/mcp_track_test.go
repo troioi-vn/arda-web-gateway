@@ -183,3 +183,61 @@ func testVerticalTrail(t *testing.T, to, command string) {
 		t.Fatal(got)
 	}
 }
+
+// A system line in front of a scan hides whose answer it is. The scan then waits
+// in line, but a trail cannot be its answer, so выследить still gets it.
+func TestTrailPassesUnrecognisedScan(t *testing.T) {
+	const (
+		left = "\n*: Странник покинул Арду и затерялсЯ во тьме за пределами мира.\n"
+		scan = "Вы смотрите в разных направлениЯх и видите:\n===( запад )===\nДальний край полЯ.\n\n" + trackCalm
+		west = "Следы уходЯт на запад.\n\n" + trackCalm
+	)
+	for name, tc := range map[string]struct {
+		before        []string
+		answer        string
+		reply, status string
+		outcome       string
+	}{
+		"scan":             {[]string{"скан"}, left + scan, west, "", "trail_found"},
+		"look and scan":    {[]string{"смотреть", "скан"}, left + scan, west, "", "trail_found"},
+		"no trail":         {[]string{"скан"}, left + scan, "Вы не нашли ни одного похожего следа.\n" + trackCalm, "", "no_trail"},
+		"scan not hidden":  {[]string{"скан"}, scan, west, "", "trail_found"},
+		"silent scan":      {[]string{"скан"}, "", west, "", "trail_found"},
+		"shortened word":   {[]string{"ска"}, left + scan, west, "pending", ""},
+		"unknown command":  {[]string{"умениЯ"}, left + scan, west, "pending", ""},
+		"unanswered step":  {[]string{"запад"}, "", west, "pending", ""},
+		"step, then scan":  {[]string{"запад", "скан"}, "", west, "pending", ""},
+		"older hunt":       {[]string{"выследить лису"}, "", west, "pending", ""},
+		"hunt, then scan":  {[]string{"выследить лису", "скан"}, "", west, "pending", ""},
+		"quoted trail":     {[]string{"скан"}, left + scan, "\nГость говорит 'Следы уходЯт на запад.'\n" + trackCalm, "pending", ""},
+		"somebody leaving": {[]string{"скан"}, left + scan, "\nГость уходит на запад.\n" + trackCalm, "pending", ""},
+		"other text":       {[]string{"скан"}, left + scan, "\nВетер стихает.\n" + trackCalm, "pending", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAgent(t)
+			a.settle(oldField + trackCalm)
+			for _, command := range tc.before {
+				a.upstream.SetResponse(command, "")
+			}
+			a.upstream.SetResponse(tc.before[len(tc.before)-1], tc.answer)
+			a.call("send", args{"session_id": a.id, "commands": tc.before, "wait_ms": 100})
+			a.upstream.SetResponse("выследить волк", tc.reply)
+			b := track(a, 400, "выследить волк").Batch
+			if tc.status == "" {
+				if !b.Completed || b.ReplyOutcome != tc.outcome {
+					t.Fatalf("%+v", b)
+				}
+			} else {
+				if !b.ReplyPending || b.ReplyOutcome != "" || b.ReplyToken == "" {
+					t.Fatalf("%+v", b)
+				}
+				for range 2 { // Reading again changes nothing.
+					if r := a.call("read", args{"reply_token": b.ReplyToken}); r.ReplyStatus != tc.status || r.ReplyOutcome != "" {
+						t.Fatalf("%+v", r)
+					}
+				}
+			}
+			a.sent()
+		})
+	}
+}

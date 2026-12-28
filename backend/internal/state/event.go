@@ -60,6 +60,7 @@ type Event struct {
 	CatalogOnly   bool   // Only catalog messages, no independent evidence of travel.
 	Empty         bool   // No text before the prompt. Could be a tick or a blank Enter.
 	Stood         bool
+	ZoneUnread    bool // A zone heading came first, but its rows were not all understood.
 	RoomShown     bool
 	Effects       bool
 	NoEffects     bool
@@ -70,10 +71,13 @@ type Event struct {
 	Page          *HelpPage // Shaped like help. The topic is still unchecked.
 	Climb         bool      // A fall, or practice in climbing together with a new room.
 	Trail         string    // "trail_found" or "no_trail", the result of выследить.
+	NoLots        bool      // The whole block says that nothing is for sale.
 	Ate           bool      // The block opens with our own finished meal.
+	Kit           bool      // The whole block is our own equipment list.
 	SearchBegan   bool      // Owned by искать even after a blank line.
 	Fall          string    // The line that reports the fall.
 	Dark          bool      // The block opens with the line about darkness and shows no titled room.
+	Window        bool      // The block shows a place behind a window, not ours.
 	Helpless      bool      // The block opens with "Вы беспомощны!", so the command did nothing.
 	Kick          bool      // The block opens with our own kick.
 	Style         Style     // The block opens with a direct answer naming this fighting style.
@@ -83,7 +87,7 @@ type Event struct {
 	LashHit       bool      // The block opens with the caster's own электрокнут.
 	Confirmation  Confirmation
 	RecallFailure string
-	BlindOnly     bool // Direct, standalone visibility report. No evidence of travel.
+	BlindOnly     bool // Direct visibility report, alone or right after the price of a recall. No evidence of travel.
 }
 
 // Each prefix starts a line of its own. Chat puts the speaker first, so a
@@ -161,15 +165,23 @@ type blockStart struct {
 	catalogOnly       bool
 	zoneHeader        string
 	blindOnly         bool
+	chargedOnly       bool // Only the price of a recall so far.
 	helpless          bool
 	dark              bool
 	weakened          bool // An incoming spell can occur immediately after a prompt.
+	described, moved  bool // Exits followed a title, or something moved us.
+	whose             whosePlace
+	gap, refusedMove  bool // An empty line came below some text.
 	thornsOnly        bool // The block contains only the message about tangled branches.
 	noEffects         bool
 	spellFailure      string
 	refused           bool
 	help              helpScan
 	scan              scanBlock
+	window            windowBlock
+	carried           bool // The block opens with the list of what we carry.
+	kit               kitPage
+	auction           auctionBlock
 	lashHit           bool
 	kick              bool
 	style             styleReply
@@ -221,5 +233,5 @@ func (b blockStart) reply(roomShown bool) bool {
 	// With a weakness message in the block, proximity to the previous
 	// prompt alone cannot establish ownership of an answer.
 	direct := b.newlines == 0 && (!b.weakened || roomShown || b.stood || b.kick || b.lashHit || b.spellFailure != "" || b.refused)
-	return b.score || b.glued || b.trail != "" || b.page() != nil || b.searchBegan || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || direct || !b.text && b.newlines == 1
+	return b.score || b.glued || b.trail != "" || b.auction.empty || b.page() != nil || b.searchBegan || b.effects || b.confirmation != NoConfirmation || b.recallFailure != "" || direct || !b.text && b.newlines == 1
 }

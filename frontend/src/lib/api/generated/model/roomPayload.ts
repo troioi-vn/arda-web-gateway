@@ -16,6 +16,8 @@ import type { RoomPayloadStaleReason } from './roomPayloadStaleReason';
 export interface RoomPayload {
   title?: string;
   exits: RoomPayloadExitsItem[];
+  /** Directions shown in angle brackets. One can look through a window but not walk through it. Never listed in exits. Absent when the room shows none. */
+  windows?: string[];
   /** Counted lines after the exits, excluding recognized speech and halo effects. A confirmed death or departure can reduce one count. Check stale. */
   contents: RoomPayloadContentsItem[];
   seen_at: string;

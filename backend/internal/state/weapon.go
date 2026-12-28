@@ -20,8 +20,18 @@ type weaponState struct {
 }
 
 type handPage struct {
-	open, main, second, shield bool
+	open, main, second, shield bool  // The slots hold a named item.
+	listed                     uint8 // The slots seen so far, empty ones included.
 }
+
+const (
+	mainSlot uint8 = 1 << iota
+	secondSlot
+	shieldSlot
+)
+
+// экипировка все prints an empty slot this way, with no flags in front.
+const emptySlot = "---"
 
 func (q *Inbox) WeaponCheck() *WeaponCheck { return q.weapons.check }
 
@@ -69,6 +79,7 @@ func (p *handPage) row(line string) bool {
 		return false
 	}
 	item = strings.TrimSpace(item)
+	empty := item == emptySlot
 	for strings.HasPrefix(item, "(") {
 		_, rest, found := strings.Cut(item, ")")
 		if !found {
@@ -76,24 +87,29 @@ func (p *handPage) row(line string) bool {
 		}
 		item = strings.TrimSpace(rest)
 	}
-	if !itemName.MatchString(item) || item == "ничего" || item == "пусто" {
+	if !empty && !itemName.MatchString(item) || item == "ничего" || item == "пусто" {
 		return false
 	}
-	var slot *bool
+	var slot uint8
+	var held *bool
 	switch strings.TrimSpace(label[1:]) {
+	case "":
+		return false
 	case "оружие":
-		slot = &p.main
+		slot, held = mainSlot, &p.main
 	case "второе оружие":
-		slot = &p.second
+		slot, held = secondSlot, &p.second
 	case "щит":
-		slot = &p.shield
+		slot, held = shieldSlot, &p.shield
 	default:
 		return true
 	}
-	if *slot {
+	// An empty row and an item for the same slot contradict each other too.
+	if p.listed&slot != 0 {
 		return false
 	}
-	*slot = true
+	p.listed |= slot
+	*held = !empty
 	return true
 }
 

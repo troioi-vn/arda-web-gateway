@@ -11,6 +11,7 @@ import type { StateSnapshotPayloadEquipment } from './stateSnapshotPayloadEquipm
 import type { StateSnapshotPayloadPosition } from './stateSnapshotPayloadPosition';
 import type { FightPayload } from './fightPayload';
 import type { RoomPayload } from './roomPayload';
+import type { WindowViewPayload } from './windowViewPayload';
 
 export interface StateSnapshotPayload {
   location?: string;
@@ -30,4 +31,5 @@ export interface StateSnapshotPayload {
   stunned_seen_at?: string;
   fight?: FightPayload;
   room?: RoomPayload;
+  window_view?: WindowViewPayload;
 }

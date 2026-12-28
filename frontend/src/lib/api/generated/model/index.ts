@@ -65,3 +65,4 @@ export * from './terminalSessionDisconnectedEventEvent';
 export * from './terminalSessionStatusEvent';
 export * from './terminalSessionStatusEventEvent';
 export * from './upstreamUnavailableErrorResponse';
+export * from './windowViewPayload';

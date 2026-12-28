@@ -35,6 +35,9 @@ func reserved(f lineFacts) string {
 	if f.speech || f.weakness || f.trail != "" || f.position != "" || f.mount != noMountFact {
 		return "speech, weakness, trail or posture"
 	}
+	if f.item != "" {
+		return itemBroken
+	}
 	l := f.lower
 	if kind := alertKind(l); kind != "" {
 		return kind

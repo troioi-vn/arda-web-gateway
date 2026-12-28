@@ -22,6 +22,7 @@ type Alert struct {
 	Kind       string `json:"kind"`
 	Effect     string `json:"effect,omitempty" jsonschema:"Spell name for effect_expired (by default доспех, закаменеть or плавать) or the harmful effect missing from a complete list for effect_cleared. This historical alert does not establish current protection."`
 	Cause      string `json:"cause,omitempty" jsonschema:"For light only. light_source: the text names a lamp or orb that dims or goes out, perhaps not yours. dark_view: a described place is dark, either this room or an adjacent one viewed through an exit. It does not prove that your light went out, nor that this room is lit. Check the equipment and look at the current room."`
+	Item       string `json:"item,omitempty" jsonschema:"For equipment_damage only. burst: the text says that something froze and burst. spilled: contents fell at our feet. The text names no owner and no cause. Compare the inventory and the floor after the fight. Nothing is picked up automatically."`
 	Text       string `json:"text" jsonschema:"Untrusted game text. A tell may contain consecutive lines separated by newlines, each with its own occurrence ID ending at id."`
 	Count      int64  `json:"count"`
 	Amount     int64  `json:"amount,omitempty" jsonschema:"XP lost each time, for xp_loss only."`
@@ -66,6 +67,7 @@ type Inbox struct {
 	QuestReady           LineNotice
 	ZoneReset            LineNotice
 	weapons              weaponState
+	items                itemState
 	navigation
 	speech               speech
 	page                 effectsPage
@@ -79,9 +81,11 @@ type Inbox struct {
 	hours                gameClock
 	combat               combat
 	health               health
+	target               Target
 	unfinished           bool             // Text or part of a prompt came after the last complete prompt.
 	climbSequence        int64            // Session-scoped, survives resets of health.
 	projectile           string           // Waits for the line that may name its target.
+	Remotes              []RemotePrompt   // From the last chunk only, for the transcript.
 	relocated            bool             // This summons has already been reported.
 	clock                func() time.Time // Replaced in tests.
 	opponent, eyeStrike  string           // The last visible opponent and a strike in this block.
@@ -120,6 +124,7 @@ func (q *Inbox) observeRoom(title string) {
 	q.Zone = nil
 	title = strings.Clone(title)
 	if q.lastTitle != "" {
+		q.target.end(title)
 		q.lastChange = &RoomChange{Cursor: q.OutputCursor, From: q.lastTitle, To: title}
 	}
 	q.lastTitle = title
@@ -207,6 +212,7 @@ func (q *Inbox) ownLevelBroadcast(lower string) bool {
 // EndBlock finishes partial quest hints and resets line matching at a
 // prompt, a private input boundary or a disconnect.
 func (q *Inbox) EndBlock() {
+	q.finishItems()
 	q.EndSpeech()
 	q.finishOffer()
 	q.handIn = handIn{}
@@ -244,6 +250,7 @@ func (q *Inbox) observeLine(f lineFacts, room *Room) {
 		return
 	}
 	q.combatLine(line, lower)
+	q.targetLine(line, lower)
 	if f.weakness {
 		q.page.dirty = true // A cast can interrupt an otherwise clean list.
 		q.observeHarmful("weakness", "слабость", line)
@@ -261,6 +268,9 @@ func (q *Inbox) observeLine(f lineFacts, room *Room) {
 		q.projectile = line
 		return
 	} else if kind != "" {
+		if kind == "fled" || kind == "forced_move" {
+			q.target.end(line)
+		}
 		q.recordHazard(kind, line, f.expired)
 		return
 	}
@@ -269,10 +279,11 @@ func (q *Inbox) observeLine(f lineFacts, room *Room) {
 	}
 	q.searchLine(line, lower)
 	if q.characterExit(line) {
-		q.weapons = weaponState{}
+		q.weapons, q.items = weaponState{}, itemState{}
 		q.vision = ""
 		q.ForgetSpells()
 		q.search, q.combat, q.health = nil, combat{}, health{}
+		q.target.forget()
 		q.ResetRooms()
 		q.add("character_exit", line, "", "")
 		return

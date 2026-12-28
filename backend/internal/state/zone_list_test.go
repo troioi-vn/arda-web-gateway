@@ -10,7 +10,7 @@ func TestZoneListSplitAndPrivacy(t *testing.T) {
 	const heading = "В зоне Дольн (Rivendell) сейчас находятся:"
 	const row = "Пример                               Одинокая сосна."
 	const list = "\n" + white + heading + reset + "\n" + white + row + reset + "\n" + row + "\n" + final
-	for _, list := range []string{list, strings.Replace(list, " (Rivendell)", "", 1), strings.Replace(list, "Дольн (Rivendell)", "Разбойничье логово (Bandit's lair)", 1)} {
+	for _, list := range []string{list, strings.Replace(list, " (Rivendell)", "", 1), strings.Replace(list, "Дольн (Rivendell)", "Разбойничье логово (Bandit's lair)", 1), strings.Replace(list, heading, "В комнатах ордена Семилистника сейчас находятся:", 1)} {
 		for i := 0; i <= len(list); i++ {
 			p := NewParser()
 			p.inbox = &Inbox{}

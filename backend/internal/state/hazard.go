@@ -26,8 +26,13 @@ var (
 	fledLine    = systemLine(`вы (?:убегаете|убежали) из битвы(?:, потеряв [0-9]+ (?:очко|очка|очков) опыта)?`)
 )
 
-// A guard at a clan entrance shows his room, then puts us back outside.
-const pushedOut = "страж вытолкал вас за дверь."
+// pushedOut lists what a guard says when he shows his room, then puts us back
+// outside. Entrances word it differently. Only whole
+// lines seen in play count.
+var pushedOut = []string{
+	"страж вытолкал вас за дверь.",
+	"стражник вытолкал вас за дверь.",
+}
 
 // carriedAway lists what moves the character in the wind tunnel, one line per
 // move. Several rooms can follow, all before a single prompt, and it needs no
@@ -65,12 +70,12 @@ func hazardKind(lower string) string {
 		return "disarmed"
 	}
 	switch lower {
-	case "...ваши ноги подкосились от ужаса, и вы почувствовали, что проваливаетесь под землю.", pushedOut:
+	case "...ваши ноги подкосились от ужаса, и вы почувствовали, что проваливаетесь под землю.":
 		return "forced_move"
 	case "вам некуда бежать!":
 		return "flee_impossible"
 	}
-	if summonLine.MatchString(lower) || slices.Contains(carriedAway, lower) {
+	if summonLine.MatchString(lower) || slices.Contains(carriedAway, lower) || slices.Contains(pushedOut, lower) {
 		return "forced_move"
 	}
 	if projectileLine.MatchString(lower) {
@@ -96,6 +101,7 @@ type Hazard struct {
 	Kind   string `json:"kind"`
 	Line   string `json:"text"`
 	Effect string `json:"effect,omitempty"`
+	Item   string `json:"item,omitempty"`
 	Amount int64  `json:"amount,omitempty"`
 }
 
@@ -122,7 +128,7 @@ func (q *Inbox) recordHazard(kind, line, effect string) {
 	case "forced_move":
 		// Every push is one line and one move, even with no room shown between.
 		lower := strings.ToLower(line)
-		pushed := lower == pushedOut || slices.Contains(carriedAway, lower)
+		pushed := slices.Contains(pushedOut, lower) || slices.Contains(carriedAway, lower)
 		if q.relocated && !pushed {
 			return // The second line of the same summons.
 		}

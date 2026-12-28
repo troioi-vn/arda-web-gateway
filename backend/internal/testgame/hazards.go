@@ -9,6 +9,9 @@ type HazardCase struct {
 	Overflow            string
 }
 
+// ItemBurst comes from the archive. Unlike the others, it counts at the prompt.
+const ItemBurst = "ЗаплечнаЯ сумка замерзает и лопаетсЯ!"
+
 func Hazards() []HazardCase {
 	const alerts = "evicted_alerts"
 	return []HazardCase{
@@ -27,6 +30,7 @@ func Hazards() []HazardCase {
 		{"forced_move", "forced_move", "Призрак призвал вас к себе!", false, false, alerts},
 		{"flee_impossible", "flee_impossible", "Вам некуда бежать!", false, false, alerts},
 		{"ranged_attack", "ranged_attack", "Острый шип прилетает с севера.\nСвоим ударом лучник ранит вас!", false, false, alerts},
+		{"item_broken", "item_broken", ItemBurst, false, true, alerts},
 		{"storage_full", "storage_full", "Кладовщик вынес лук из комнаты, бормоча о том, что не может хранить так много вещей.", false, false, alerts},
 	}
 }

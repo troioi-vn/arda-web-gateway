@@ -173,7 +173,7 @@ strike can still cause a new warning. Check the estimate alongside the
 current combat and HP. `until.blinded` and `stop_on.blinded` keep their
 original event and unread semantics.
 
-From 0.3.27, «Вы потеряли 164320 опыта!» is reported as `xp_loss` with
+From 0.3.27, «Вы потеряли 1000 опыта!» is reported as `xp_loss` with
 `amount`. The forms «Вы потеряли 1092 опыта.» and «Не удалось! Вы потеряли
 546 опыта.» count too. `xp_loss` works in `until` and `stop_on` for new lines
 only, and an old unread loss does not block a batch. The cost of a flight stays
@@ -253,6 +253,16 @@ within 10 seconds and with its prompt. If the owner is in doubt, the dig stays
 `interrupted`, `not_started` or `uncertain`. A move, an attack, a recall or digging sent during the search makes
 it `uncertain`, since a later «Вы нашли …!» could belong to that action.
 
+From 0.5.43 a bare `аукцион` is answered by «Пока никто ничего не выставлял на аукцион.»
+when that line is the whole block, even after a line break. No other command takes it.
+A list of lots has no known shape and gets no special treatment.
+
+From 0.5.42 the exact line «Вы прекратили искать.» gives `interrupted` and wakes
+`search_done`, as «Вы прекратили копать.» does for a dig, even after a move has
+made the status `uncertain`. The game must have shown the start of that very
+search or dig, or the line belongs to an earlier one. `interrupted` says nothing
+about what lies there. The schema text of `search.status` still names only digging.
+
 From 0.3.25, `spells` in reads and sends gives the elapsed time of `доспех`
 and `плавать`. With `start_observed: true` it runs from the game's own start
 line. Otherwise the spell was first seen in a list of effects and
@@ -303,6 +313,13 @@ picks the weapon up.
   towards `dropped` once. Each spell keeps a separate expiration.
   The exact message for `закаменеть` is the only evidence used for its
   expiration. It also drops the timer from 0.5.6. The gateway never recasts it.
+
+From 0.5.36 two whole lines raise an `equipment_damage` event with `item`: «… замерзает и
+лопается!» gives `burst` and «Содержимое … упало к вашим ногам!» gives `spilled`. The text is
+exact and names no owner or cause. `item_broken` in `until` and `stop_on` selects these lines
+and is off by default. The event waits for the prompt of its block, because a help page or a
+room description could hold the same words. `state.item_check` survives acknowledgement until
+a direct «Вы несете с собой:» outside a fight. It never wakes a wait or blocks a send.
 
 From 0.5.2, check both hands before leaving a fight if `arda_read` or
 `arda_send` returns `state.weapon_check`. The optional object survives
@@ -696,7 +713,9 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
 - From 0.3.28, a paced `спра` or `справка` accepts any topic. The page must
   be one block that starts with a blank line, ends with a blank line and a
   prompt, and holds nothing else. It must name the requested topic, or it
-  stays unmatched with `timing.unmatched: "other_topic"`. A calm prompt with
+  stays unmatched with `timing.unmatched: "other_topic"`. From 0.5.34, a
+  topic of three or four letters in -а or -я also matches its other cases,
+  so `еда` finds «Еду». A calm prompt with
   arbitrary text is not enough. Six topics recognized earlier, such as
   `толкать` and `лечить`, still need their exact first and last lines. A
   direct «На это слово нет подсказки.» also answers a help request. Chat,
@@ -713,7 +732,12 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   outcome and marked the room stale with `departure`. From 0.5.20
   exactly «Следы уходят вниз.» is a trail as well, and from 0.5.22
   «Следы уходят вверх.» A trail adds no exit to
-  `state.room`.
+  `state.room`. From 0.5.30 a trail passes over an unmatched `смотреть` or `скан`
+  before `выследить`, as when a system line hid their answer. A step, another
+  `выследить` or any other command still holds its place.
+- From 0.5.31 a whole equipment list right after a prompt goes to `экипировка` or
+  `экипировка все`, even if `убить`, a kick, `смотреть`, `скан` or a help request before
+  it is unanswered. A step, a spell, an older list or any other command holds its place.
 - From 0.5.19 «Дорога уходит в горы.» in the answer to `скан` no longer makes the
   room stale, and from 0.5.22 neither does «Едва заметная тропинка уходит на
   карниз.» The line must stand directly below a side such as `===( восток )===`. Any
@@ -730,7 +754,8 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   that follows it becomes the current room.
   From 0.5.14, «Страж вытолкал вас за дверь.» is a `forced_move` too. The game
   shows the guarded room and the way back in one answer, so read `state.room`
-  and not the first title in the text.
+  and not the first title in the text. From 0.5.29 «Стражник вытолкал вас за
+  дверь.» counts as well. No other wording does.
   From 0.5.24 so are five exact lines about the wind in a well, listed as
   `carriedAway` in hazard.go. One answer can show several rooms. `state.room` is
   the last complete one, or stale without exits if the last was cut short.
@@ -756,6 +781,7 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   failure such as «На середине фразы волшебная сила покинула вас.».
   From 0.4.0 this includes a standalone «У вас кончился воздух в легких,
   и вы с шумом перевели дыхание» and the observed line ending in «перевели ды».
+  From 0.5.40 the line may also end in «Попробуйте еще раз.», as the game prints it.
   A complete prompt must follow. Quoted text and partial lines cannot close the step.
   «Не удалось.» alone is ambiguous. To continue, the spell must show a titled room
   and exits. A tick or a generic message cannot confirm the move.
@@ -796,7 +822,8 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
     From 0.5.4, a standalone «Вы уже на месте.» yields `recall_already`
     and stops a paced batch with `move_blocked`. It supplies no destination.
     A direct isolated «Ваши глаза ничего не видят!» yields
-    `recall_unconfirmed` and stops the batch with that reason. Both require
+    `recall_unconfirmed` and stops the batch with that reason. From 0.5.27 so
+    does that line directly after «Вы потеряли 1000 опыта!». Both require
     a complete prompt. A match can leave travel unresolved. Do not retry.
     While uncertain, MCP omits `state.location`, clears exits and quest
     markers, and labels the historical room `stale` with `recall_unconfirmed`.
@@ -844,7 +871,12 @@ resend it blindly. Your own browser commands go straight past a waiting batch.
   - Bare `где` yields `zone_list` after the Russian zone heading with an
     optional English translation, at least one row with a 37-character name
     field and a complete prompt. From 0.5.5 the translation may contain
-    an apostrophe between letters, as in `Bandit's lair`. The optional MCP
+    an apostrophe between letters, as in `Bandit's lair`. From 0.5.26 a room
+    may end in one `!` or hold a name in paired quotes. From 0.5.28 one
+    bracketed Russian label may stand at character 16 of the name field. From 0.5.32
+    the exact heading «В комнатах ордена Семилистника сейчас находятся:» counts too,
+    and `name` is the local label «Комнаты ордена Семилистника». A list with any other
+    title stays unconfirmed and no longer claims the next list. The optional MCP
     observation `state.zone`
     contains the Russian `name` and UTC `received_at`. Recognized movement
     attempts, changed rooms and private input clear the observation.
@@ -917,6 +949,17 @@ other characters do not count.
 
 `state.fight` has the opponent and its condition, in the game's own words.
 `state.room` has `exits` with a `closed` flag and `contents` with a `count` per line.
+From 0.5.33 directions in angle brackets go to the optional `windows` instead. One can
+look through a window but not walk through it. A listed exit does not prove a passage,
+and the gateway refuses no command because of either list.
+From 0.5.35 the description after the exact line «В окне вы увидели...» stays out of
+`state.room`, `location`, status tags and room changes. `state.window_view` holds its `title`
+and `seen_at` until the next answer, a move, private input or a disconnect. A paced look
+yields `reply_outcome` `window_view`, and no step or plain `смотреть` can claim the view. The
+same line inside a scan changes nothing.
+From 0.5.41 the same goes for a view with any other line of its own above the title, if it
+answers `смотреть` at a side in `windows` or at a thing in a room with windows. If a description
+could be a view or our own place, `room` and `location` are absent until the next `смотреть`.
 ANSI colors identify creatures and items. Recognized blood pools, severed
 limbs and corpses also get `kind: item` without color. A glowing halo stays
 in the transcript without adding another creature. An unmarked line

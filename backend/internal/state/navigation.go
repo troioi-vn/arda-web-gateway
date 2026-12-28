@@ -5,6 +5,7 @@ import "time"
 // NavigationAction carries only the evidence needed at the write boundary.
 type NavigationAction struct {
 	Where, Recall, MayMove bool
+	AfterCast              bool // An earlier spell is still unanswered, so a failure may be its own.
 }
 
 // Capture the boundary before NoteAction invalidates the room. A reply
@@ -14,7 +15,7 @@ type NavigationAction struct {
 type ActionBoundary struct{ Clean, Placed bool }
 
 type ZoneObservation struct {
-	Name       string `json:"name" jsonschema:"Russian zone name observed in a complete bare где list. Discarded on possible movement."`
+	Name       string `json:"name" jsonschema:"Russian zone name observed in a complete bare где list. For the rooms of an order the game names no zone and this is a local label, not a name from its list of zones. Discarded on possible movement."`
 	ReceivedAt string `json:"received_at" jsonschema:"UTC time of the closing prompt. This is a past observation."`
 }
 
@@ -31,7 +32,7 @@ func (q *Inbox) NoteNavigation(a NavigationAction, at ActionBoundary) {
 		q.Zone = nil
 	}
 	// A second refusal cannot settle an earlier uncertain trip.
-	q.firstRecall = a.Recall && at.Clean && at.Placed && !q.RecallUncertain
+	q.firstRecall = a.Recall && !a.AfterCast && at.Clean && at.Placed && !q.RecallUncertain
 	if a.Recall {
 		q.RecallUncertain = true
 	}

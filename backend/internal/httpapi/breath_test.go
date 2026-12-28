@@ -7,8 +7,14 @@ import (
 
 const breath = "У вас кончился воздух в легких, и вы с шумом перевели дыхание"
 
+// The whole line as the game prints it, and the order of words in older logs.
+const (
+	breathAgain    = breath + ". Попробуйте еще раз."
+	oldBreathAgain = "У вас кончилсЯ в легких воздух, и вы с шумом перевели дыхание. Попробуйте еще раз."
+)
+
 func TestBreathFailureThenRecall(t *testing.T) {
-	for _, line := range []string{breath + ".", breath, "У вас кончился воздух в легких, и вы с шумом перевели ды"} {
+	for _, line := range []string{breath + ".", breath, "У вас кончился воздух в легких, и вы с шумом перевели ды", breathAgain, oldBreathAgain} {
 		t.Run(line, func(t *testing.T) {
 			a := newAgent(t)
 			a.settle(room("Двор.") + cancelPrompt)
@@ -29,7 +35,9 @@ func TestBreathFailureThenRecall(t *testing.T) {
 // A complete, direct reply is required. The room that comes later still
 // answers the original ticket; token reads must never replay the cast.
 func TestBreathNeedsStandaloneEvidence(t *testing.T) {
-	for _, line := range []string{"Вы переводите дыхание.", "Гость говорит '" + breath + ".'", "\n" + breath + ".", breath + ".\nНе удалось.", "У вас кончился воздух в легких"} {
+	for _, line := range []string{"Вы переводите дыхание.", "Гость говорит '" + breath + ".'", "\n" + breath + ".", breath + ".\nНе удалось.", "У вас кончился воздух в легких",
+		"Гость говорит '" + breathAgain + "'", "\n" + breathAgain, breathAgain + "\nГость пришел с юга.", breathAgain + " Ура!",
+		breath + ". Попробуйте еще", breath + ".\nПопробуйте еще раз.", breath + ". Попробуйте еще\nраз.", "Гость с шумом перевел дыхание. Попробуйте еще раз."} {
 		t.Run(line, func(t *testing.T) {
 			a := newAgent(t)
 			a.settle(cancelPrompt)

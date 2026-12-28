@@ -17,12 +17,24 @@ func (p *Parser) endBlock(prompt string, delta *Delta) {
 	if p.inbox != nil && !p.skipAlert {
 		facts.isolatedFall = p.block.fell != "" && !p.block.mixedFall && !facts.brokenView && !p.inbox.Unsupported
 		p.inbox.finishNavigation(p.block, p.room)
+		p.inbox.closeItems(&p.block, facts)
 		p.inbox.observePrompt(facts)
 	}
 	if p.room != nil {
 		p.room.closeDescription(facts, p.fight, p.death, p.block.attackTarget, p.now())
 	}
-	delta.Events = append(delta.Events, p.block.promptEvent(facts))
+	event := p.block.promptEvent(facts)
+	if p.block.described && p.block.whose != ownPlace && !facts.roomShown {
+		// Another description may still have followed as our own.
+		doubtful := p.block.whose == doubtfulPlace
+		event.remote(doubtful)
+		p.remotes = append(p.remotes, RemotePrompt{FromEnd: prompted(delta.Events), Doubtful: doubtful})
+	}
+	delta.Events = append(delta.Events, event)
+	if !p.skipAlert {
+		p.settleAsks()
+	}
+	p.finishView(facts.roomShown)
 	if after := facts.positionAfter(p.position); after != p.position {
 		if after == PositionFighting || after == PositionUnconscious {
 			p.mount.forget() // Being thrown can go unreported.
@@ -38,6 +50,15 @@ func (p *Parser) endBlock(prompt string, delta *Delta) {
 	if facts.roomShown || facts.fight != nil {
 		p.searching = ""
 	}
+}
+
+func prompted(events []Event) (n int) {
+	for _, e := range events {
+		if e.Kind == Prompted {
+			n++
+		}
+	}
+	return n
 }
 
 // Only the live public stream has an inbox. Transcript replay cannot create
@@ -56,6 +77,7 @@ func (q *Inbox) observePrompt(facts promptFacts) {
 	fight := facts.fight
 	// A kill or a new room can also change who we are facing.
 	q.noteHealth(facts)
+	q.noteTarget(facts)
 	q.finishVision(fight, facts.brokenView)
 	q.finishEffects(fight)
 	q.weapons.finishPage()
@@ -97,9 +119,10 @@ func (block blockStart) promptEvent(facts promptFacts) Event {
 	// искать was answered when it began. Its result is nobody's answer.
 	inconclusive = inconclusive || block.searchEnded && block.confirmation == NoConfirmation && !roomShown
 	return Event{Kind: Prompted, Line: facts.line, Prompt: *facts.resources, Fight: facts.fight,
-		CatalogOnly: block.catalogOnly, Stood: block.stood, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure, LashHit: block.lashHit,
+		CatalogOnly: block.catalogOnly, Stood: block.stood, ZoneUnread: block.zoneHeader != "" && block.confirmation != ZoneList, RoomShown: roomShown, Effects: block.effects, NoEffects: block.noEffects, SpellFailure: block.spellFailure, LashHit: block.lashHit,
 		Kick: block.kick, Style: style.style, StyleFailed: style.failed, Glued: block.glued && block.confirmation == NoConfirmation, Corpse: block.corpse,
-		Refused: block.refused, Page: page, Climb: climb, Fall: block.fell, SearchBegan: block.searchBegan, Senseless: block.senseless, Untargeted: block.untargeted, Trail: block.trail, Ate: block.ate,
+		Refused: block.refused, Page: page, Climb: climb, Fall: block.fell, SearchBegan: block.searchBegan, Senseless: block.senseless, Untargeted: block.untargeted, Trail: block.trail, NoLots: block.auction.empty, Ate: block.ate, Kit: block.kit.complete(),
 		Verdict: block.verdict, Reply: climb || block.reply(roomShown) && !inconclusive, Empty: !block.text,
-		Confirmation: block.confirmation, RecallFailure: block.recallFailure, BlindOnly: block.blindOnly, Helpless: block.helpless, Dark: block.dark && !roomShown}
+		Confirmation: block.confirmation, RecallFailure: block.recallFailure, BlindOnly: block.blindOnly, Helpless: block.helpless, Dark: block.dark && !roomShown,
+		Window: block.window.phase != noWindow}
 }

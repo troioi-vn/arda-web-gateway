@@ -31,6 +31,8 @@ func searchResult(action, lower string) string {
 		return ""
 	case action == "search" && lower == "вы ничего не нашли.":
 		return "not_found"
+	case action == "search" && lower == "вы прекратили искать.":
+		return "interrupted"
 	case action == "dig":
 		switch lower {
 		case "вы не выкопали ничего полезного.", "похоже, вы впустую тратите свои силы.",
@@ -57,6 +59,7 @@ type Search struct {
 	DoneCursor int64  `json:"done_cursor,omitempty"`
 	SecondsAgo int64  `json:"seconds_ago" jsonschema:"Time since the last change of status."`
 	changed    time.Time
+	began      bool // The game said that this very one started.
 }
 
 func (s *Search) Done() bool { return s != nil && s.DoneCursor > 0 }
@@ -112,9 +115,12 @@ func (q *Inbox) searchLine(line, lower string) {
 			q.earlierSearches--
 		case s != nil && s.Status == "sent":
 			q.setSearch("running")
+			s.began = true
+		case s != nil && s.Status == "uncertain" && s.Action == action:
+			s.began = true // The line that made it uncertain left before this start.
 		case s == nil || s.Status != "uncertain":
 			// Started by a command we do not recognize, such as an abbreviation.
-			q.search = &Search{Action: action, After: max(0, q.OutputCursor-1), Status: "running", changed: q.now()}
+			q.search = &Search{Action: action, After: max(0, q.OutputCursor-1), Status: "running", changed: q.now(), began: true}
 		}
 		return
 	}
@@ -131,7 +137,9 @@ func (q *Inbox) searchLine(line, lower string) {
 		return
 	}
 	result := searchResult(q.search.Action, lower)
-	if q.search.Status == "running" && result != "" || q.search.Status == "uncertain" && result == "interrupted" {
+	// The game answers in order. A stop before our own start belongs to an
+	// earlier search, and a stop after it ends ours whatever was sent since.
+	if q.search.Status == "running" && result != "" || q.search.Status == "uncertain" && q.search.began && result == "interrupted" {
 		q.setSearch(result)
 		q.search.Text, q.search.DoneCursor = alertText(line), q.OutputCursor
 	}

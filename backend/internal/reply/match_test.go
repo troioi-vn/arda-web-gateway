@@ -165,3 +165,32 @@ func TestMealPassesHelpAndLooks(t *testing.T) {
 		}
 	}
 }
+
+// A list of equipment belongs to экипировка even while an attack is still open.
+func TestKitPassesAttacks(t *testing.T) {
+	now := time.Now()
+	for before, want := range map[string]int{
+		"убить подлый": 0, "лягнуть": 0, "скан": 0, "смотреть": 0, "справка взять": 0,
+		"запад": -1, "колд исцеление": -1, "экипировка": -1, "экип": -1, "умения": -1, "ск": -1, "сохранить": -1, "бежать": -1,
+	} {
+		old, kit := Classify(before, false), Classify("экипировка все", true)
+		old.Cursor, old.SentAt, kit.Cursor, kit.SentAt = 3, now.Add(-5*time.Second), 5, now
+		h := History{Sends: []*Intent{&old, &kit}}
+		if got := h.AnswerIndex(&kit, 10*time.Second, []Answer{{Start: 6, Kit: true}}); got != want {
+			t.Errorf("%s: %d, want %d", before, got, want)
+		}
+		// Any other text still goes to the oldest open line, and a list printed before the request is nobody's.
+		for _, a := range []Answer{{Start: 6}, {Start: 5, Kit: true}} {
+			if got := h.AnswerIndex(&kit, 10*time.Second, []Answer{a}); got != -1 {
+				t.Errorf("%s: %+v accepted", before, a)
+			}
+		}
+	}
+	// The list cannot confirm an attack that stands before the request.
+	attack, kit := Classify("убить подлый", false), Classify("экипировка", false)
+	attack.Cursor, attack.SentAt, kit.Cursor, kit.SentAt = 3, now, 3, now
+	h := History{Sends: []*Intent{&attack, &kit}}
+	if got := h.AnswerIndex(&attack, 10*time.Second, []Answer{{Start: 6, Kit: true}}); got != -1 {
+		t.Error("a list confirmed an attack")
+	}
+}

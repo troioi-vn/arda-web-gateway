@@ -19,7 +19,7 @@ import (
 func TestMCPVersion(t *testing.T) {
 	a := newAgent(t)
 	server := a.client.InitializeResult().ServerInfo
-	if server.Name != "arda" || server.Version != "0.5.25" {
+	if server.Name != "arda" || server.Version != "0.5.43" {
 		t.Fatal(server)
 	}
 }
@@ -39,7 +39,7 @@ func TestMCPContract(t *testing.T) {
 		if tool.Name == "arda_read" {
 			schema := tool.InputSchema.(args)
 			props := schema["properties"].(args)["until"].(args)["properties"].(args)
-			for _, key := range []string{"quest_ready", "zone_reset", "stun_ends"} {
+			for _, key := range []string{"quest_ready", "zone_reset", "stun_ends", "item_broken"} {
 				if props[key].(args)["type"] != "boolean" {
 					t.Fatalf("missing boolean until.%s", key)
 				}
@@ -57,6 +57,15 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing require_fight")
 			}
 			delete(props, "require_fight")
+			if props["require_target"].(args)["type"] != "string" {
+				t.Fatal("missing require_target")
+			}
+			delete(props, "require_target")
+			stops := props["stop_on"].(args)["properties"].(args)
+			if stops["item_broken"].(args)["type"] != "boolean" {
+				t.Fatal("missing stop_on.item_broken")
+			}
+			delete(stops, "item_broken")
 		}
 		if tool.Name == "arda_read" || tool.Name == "arda_send" {
 			props := tool.OutputSchema.(args)["properties"].(args)
@@ -64,12 +73,20 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing vision")
 			}
 			delete(props, "vision")
+			if target := props["target"].(args)["properties"].(args); len(target) != 4 || target["token"].(args)["type"] != "string" {
+				t.Fatal("missing target", target)
+			}
+			delete(props, "target")
 			stateProps := props["state"].(args)["properties"].(args)
 			check := stateProps["weapon_check"].(args)["properties"].(args)
 			if check["received_at"].(args)["type"] != "string" || check["last_room"].(args)["type"] != "string" {
 				t.Fatal("missing weapon check fields")
 			}
 			delete(stateProps, "weapon_check")
+			if items := stateProps["item_check"].(args)["properties"].(args); len(items) != 3 {
+				t.Fatal("missing item check fields", items)
+			}
+			delete(stateProps, "item_check")
 			if fmt.Sprint(stateProps["riding"].(args)["type"]) != "[null boolean]" || stateProps["riding_seen_at"].(args)["type"] != "string" {
 				t.Fatal("missing riding", stateProps["riding"])
 			}
@@ -89,10 +106,11 @@ func TestMCPContract(t *testing.T) {
 				words, old string
 			}{
 				{steps["reply_outcome"].(args), " room_shown means a titled room, dark means that смотреть met darkness here, so the place is unknown.", ""},
+				{steps["reply_outcome"].(args), " window_view means that the text describes a place behind a window and we did not move.", ""},
 				{steps["reply_outcome"].(args), " spell_failed means that the game refused a spell other than recall.", ""},
 				{steps["reply_outcome"].(args), " style_set and style_failed say whether the game switched to the requested fighting style.", ""},
 				{props["reply_outcome"].(args), " An ordinary send with wait_ms sets it only when the game refused one of its spells: recall_fizzled or recall_blocked for колд возврат, spell_failed for another.", ""},
-				{steps["reasons"].(args), "repeat_limit, queue_full, dark (смотреть met darkness, so nothing after it was sent), not_fighting (require_fight: no fight is on, or the game refused the last sent line for that reason) or fight_unknown (require_fight: the last game output does not prove a fight).", "repeat_limit or queue_full."},
+				{steps["reasons"].(args), "repeat_limit, queue_full, dark (смотреть met darkness, so nothing after it was sent), not_fighting (require_fight: no fight is on, or the game refused the last sent line for that reason) or fight_unknown (require_fight: the last game output does not prove a fight). With require_target also target_changed (another opponent, or nothing proves that it is the same one, even under the same name), target_unknown (a fight, but the opponent is unseen), target_foreign (the token is from another session) or target_invalid (this session never gave out that token). None of them sends a line.", "repeat_limit or queue_full."},
 				{props["batch"].(args), ", or of an ordinary send cut short because смотреть met darkness.", "."},
 			} {
 				text := change.node["description"].(string)
@@ -113,6 +131,17 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing zone observation")
 			}
 			delete(stateProps, "zone")
+			// 0.5.35 adds the mark of a view through a window.
+			seen := stateProps["window_view"].(args)
+			if !strings.Contains(seen["description"].(string), "through a window") || len(seen["properties"].(args)) != 2 {
+				t.Fatal("missing window_view", seen)
+			}
+			delete(stateProps, "window_view")
+			view := stateProps["room"].(args)["properties"].(args)
+			if fmt.Sprint(view["windows"].(args)["type"]) != "[null array]" {
+				t.Fatal("missing room.windows", view["windows"])
+			}
+			delete(view, "windows")
 		}
 		if tool.Name == "arda_read" || tool.Name == "arda_send" || tool.Name == "arda_ack" {
 			out := tool.OutputSchema.(args)["properties"].(args)
@@ -142,6 +171,13 @@ func TestMCPContract(t *testing.T) {
 				t.Fatal("missing alert cause")
 			}
 			delete(event, "cause")
+			for _, node := range []args{event, unread["evicted_alerts"].(args)["items"].(args)["properties"].(args),
+				unread["evicted_water"].(args)["items"].(args)["properties"].(args), unread["evicted_effect"].(args)["properties"].(args)} {
+				if node["item"].(args)["type"] != "string" {
+					t.Fatal("missing item", node)
+				}
+				delete(node, "item")
+			}
 			effect := event["effect"].(args)
 			oldDescription(effect, "by default доспех, закаменеть or плавать", "доспех or плавать")
 			if key := map[string]string{"arda_read": "until", "arda_send": "stop_on"}[tool.Name]; key != "" {
@@ -173,6 +209,13 @@ func TestMCPContract(t *testing.T) {
 			t.Fatalf("%s lost the explicit blindness: %v", label, obj["vision"])
 		}
 		delete(obj, "vision")
+		if foe, ok := obj["target"].(args); ok && (foe["token"] != a.id+":1" || foe["opponent"] != "Волк" || foe["condition"] != "ранен") {
+			t.Fatal(label, foe)
+		}
+		if _, ok := obj["target"]; ok != (label == "stop" || label == "wake") {
+			t.Fatal(label, "target", obj["target"])
+		}
+		delete(obj, "target")
 		fixtures[label] = obj
 		return obj
 	}

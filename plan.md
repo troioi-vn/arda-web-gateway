@@ -423,6 +423,8 @@ origins, expire just the closed browser and verify local-only routes are absent.
 - A search answers twice. Tie its result to the last `искать` dispatched, never
   to a read cursor alone, and drop the claim once another action could have
   produced the same line. The delayed result answers no later command.
+  A stop is different from a find: once the start of the last search was seen, only
+  that search can be stopped, whatever was sent since. Without its start, leave it open.
 - XP loss proves neither a recall nor a move. Advise about recalling in
   combat, after a flight and after an unclear end, and never delay or block the
   command. Only the deaths of all known opponents under a calm prompt make a
@@ -432,6 +434,16 @@ origins, expire just the closed browser and verify local-only routes are absent.
   own answer. Match a trail to `выследить` only, so a late one can't release a
   move. An unanswered move keeps the room stale even after a fresh description,
   since neighbouring rooms often share a title.
+- A player leaving the game prints a system line in front of the next answer, so
+  that answer no longer follows the prompt and its command stays open. A trail
+  may pass over an open look or scan, which can never print one. It must not pass
+  a move or an unknown command.
+- An attack often leaves its line open, so the next equipment list went to it and
+  `экипировка` stayed pending. A whole list right after the prompt, without a foreign
+  line, may pass over an open attack, kick, look, scan or help request to
+  `экипировка` or `экипировка все`. Nothing else prints it. A move, a spell, an older
+  list and an unknown command hold their place. It never confirms the attack, and
+  whether the hands are full stays a separate question.
 - A trail can lead through a hidden or closed way. Report it, but never derive an
   exit or a move from it.
 - `скан` can describe a side in the words of a departure. Position alone can't
@@ -443,6 +455,23 @@ origins, expire just the closed browser and verify local-only routes are absent.
   then makes the room stale and no script may move. Accept whole lines seen in
   play, only while the list below the exits is read (`roomFixtures` in room.go).
   An empty line ends that list, since somebody may leave right after it.
+- «<юг>» in the exits line is a window, as `справка выходы` says: `смотреть юг` works, a step
+  does not. Keep windows out of `exits` in the full state too, since old clients ignore an
+  unknown flag and scripts test `side in exits`. A doubtful angle bracket counts as a window.
+- A look through a window prints a whole room in the words of our own. Only the line
+  «В окне вы увидели...» tells them apart, and a scan prints it too. Keep the view out of the
+  room for the rest of the block, but let a push, a flight or a second description end it.
+- That line is only the side's own text, and other windows have other lines. So the parser learns
+  the kind of every sent line at the write boundary (`NoteAsk`), never the line itself. Answers
+  come in order, right after a prompt. A description is a view only if every line it can answer is
+  a look, the look goes to a listed window and no answer since our last description left the place
+  in doubt. A look never moves us. If a look and a step could both own a description, drop the
+  room instead of guessing. The game prints a line and a gap above a view, so a title right after
+  the prompt belongs to a later step. The verdict is pinned to the chunk (`Remotes`), because a
+  replay knows neither the sent lines nor the room before its first line. Darkness through such a
+  window still drops the place, since our own light may have gone out.
+- A line about a thing that burst names no owner. Pass it on as it is, and keep the kind
+  `equipment_damage`: a new kind would stop `ready.sh`, and healing with it, in a fight.
 - After a forced move, drop the exits instead of only marking the room stale.
   Clients act on exits without checking `stale`.
 - Hours in the table of effects follow the hour in the prompt to within one.
@@ -489,6 +518,17 @@ origins, expire just the closed browser and verify local-only routes are absent.
   blank line. Both require a complete prompt. Keep `no_effects` separate
   from a list and never infer water safety. A paced `смотреть` needs a
   direct named room and exits. Under blindness this can be inconclusive.
+- Every row of a `где` list counts, including rooms of other characters. Accept
+  only punctuation seen in real titles: a final `!` and paired quotes. Clan rooms
+  add a label at character 16 of the name field (`zoneLabel`). Check its place
+  and the full width, and keep it out of state like the names. An older
+  `где` has no time limit, so a heading retires it even if a row was not
+  understood. Otherwise each such list costs one later request too. Silence
+  still retires nothing.
+- The rooms of an order print «В комнатах ордена … сейчас находятся:» without a
+  zone name. Accept only whole headings seen in play (`orderRooms` in line.go) and
+  give each our own label. It is not in the game's list of zones, so never replace
+  it with a listed zone or extend it to a neighbouring room.
 - Bare `где` can start with a blank line. Recognize its exact first
   nonempty Russian heading with or without the English translation and
   a list row before a complete prompt. The name column spans 37 decoded
@@ -504,7 +544,8 @@ origins, expire just the closed browser and verify local-only routes are absent.
   answer durations. A withdrawn step cannot replace a sent ticket. A matched
   recall can describe a room, an anti-magic refusal or a casting failure.
   A standalone «Вы уже на месте.» supplies no room. A direct isolated
-  «Ваши глаза ничего не видят!» closes the recall as inconclusive so an
+  «Ваши глаза ничего не видят!», alone or right after the price of a recall
+  out of a fight (`recallCharge`), closes the recall as inconclusive so an
   outstanding ticket cannot consume the next spell's explicit answer.
   Both stop dependent steps. Capture room freshness before the writer
   invalidates it. Preserve earlier uncertainty across later refusals and transcript
@@ -512,6 +553,14 @@ origins, expire just the closed browser and verify local-only routes are absent.
   The three known standalone failures also occur for other spells. Keep
   older casts eligible for FIFO matching and stop a failed recall before
   sending dependent steps. Never promote generic failure text to evidence.
+- A direct failure line must otherwise stand alone, but a spell can run out in the same pulse.
+  Let complete catalog lines about ended effects follow it. They answer no command, so
+  they neither support nor dispute the failure. The other order stays inconclusive.
+- Compare failures as whole lines. One missing sentence, «Попробуйте еще раз.», left a recall
+  open, and the room of the next recall then went to it. Add every wording seen in play or in
+  a log in full. A line broken in two stays unknown.
+- A failure restores the place before a recall only if no earlier spell awaits its answer
+  (`owesSpell`). The failure could belong to that spell and the recall could still work.
 - «В этом месте магия не работает.» refuses any spell, so treat it as a spell
   failure with a flag (`NoMagic`), not as a recall failure, which other spells
   never accept. Only the recall reports it as `recall_blocked`.
@@ -617,7 +666,8 @@ origins, expire just the closed browser and verify local-only routes are absent.
 - A guard at a clan entrance shows his room, pushes the character out and shows
   the old room, all before one prompt. Treat the push as `forced_move`, or a
   route walks on from a room we have left. Two pushes with no room shown between
-  them are two moves, unlike the two lines of a summons.
+  them are two moves, unlike the two lines of a summons. Guards word it in more
+  than one way, so `pushedOut` in hazard.go lists whole lines and nothing looser.
 - The wind in a well moves the character through several rooms before one prompt,
   and the rooms share a title. Match its lines exactly (`carriedAway` in
   hazard.go): the vision printed in every such room describes the same fall.
@@ -626,6 +676,10 @@ origins, expire just the closed browser and verify local-only routes are absent.
   prompt, a tick included, and keep the rest in place for a minute, or a late
   room confirms the next command. A block that began before the new line left was
   already counted.
+- A line break before an answer makes it look like unsolicited news. The empty auction
+  has one full line that only a bare `аукцион` can print, so accept it as a whole block
+  and for that command alone. Do not take other text after a break for its answer: news
+  of bids looks the same, and the shape of a list has not been seen.
 - `Вы съели …` can only end `есть`, so it passes over help and looks. Anything else
   before it, an unknown command included, may be another meal and stays.
 - A client that reads "fighting" and then sends leaves a gap for the kill. Check
@@ -638,6 +692,10 @@ origins, expire just the closed browser and verify local-only routes are absent.
   names one fighting style can only answer that command, so let it pass over
   requests that cannot print it. Do not loosen the page test instead, and leave
   unknown commands in their place.
+- A help page may print a short topic only in another case. An unmatched request
+  stays open for ten seconds and can take the next direct answer, such as that of
+  a healing spell. Match whole words with known endings. A stem of two letters
+  would match far too much, and healing must not pass over an open request.
 - A public reward names no payee. Decide from the lines before it, within one
   prompt block, and use them for one reward only. Hide the event only on full
   proof that it is somebody else's. Mark a doubtful one in its text and keep the

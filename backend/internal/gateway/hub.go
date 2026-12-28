@@ -67,6 +67,13 @@ const maxOutputBytes = 32 * 1024
 type Chunk struct {
 	Text  string
 	Rules *catalog.Set
+	// Remotes marks the answers that describe another place. Only the sent lines tell.
+	Remotes []state.RemotePrompt
+}
+
+// Replay feeds the chunk to a parser as it was understood on arrival.
+func (c Chunk) Replay(p *state.Parser) []state.Event {
+	return state.PinRemote(p.FeedWithCatalog(c.Text, c.Rules).Events, c.Remotes)
 }
 
 func joinChunks(chunks []Chunk) string {
@@ -104,6 +111,13 @@ func (t *transcript) sent(ticket *Ticket) {
 	if extra := len(t.sends) - 64; extra > 0 {
 		t.sends = slices.Delete(t.sends, 0, extra)
 	}
+}
+
+// owesSpell reports whether the game has yet to answer an earlier spell.
+func (t *transcript) owesSpell() bool {
+	return len(t.silent) > 0 && slices.ContainsFunc(t.sends, func(s *Ticket) bool {
+		return s.intent.Seq >= t.silent[0] && s.intent.Casts()
+	})
 }
 
 // heard retires one line per prompt, whatever the prompt ended. The game reads
@@ -152,6 +166,7 @@ type Output struct {
 	QuestReady       state.LineNotice
 	ZoneReset        state.LineNotice
 	WeaponCheck      *state.WeaponCheck
+	ItemCheck        *state.ItemCheck
 	Zone             *state.ZoneObservation
 	RecallUncertain  bool
 	Vision           string
@@ -163,6 +178,7 @@ type Output struct {
 	RecallRisk       *state.RecallRisk
 	Danger           *state.Danger
 	FightDoubt       string // Empty only while a fight is known to be on.
+	Target           state.Target
 	// Everything retained, including what precedes the requested cursor.
 	// History[i] has the cursor Start+i+1.
 	History []Chunk
@@ -241,14 +257,15 @@ func (m *Manager) Observe(after int64) (Output, <-chan struct{}) {
 		QuestReady:       m.session.inbox.QuestReady,
 		ZoneReset:        m.session.inbox.ZoneReset,
 		WeaponCheck:      m.session.inbox.WeaponCheck(),
+		ItemCheck:        m.session.inbox.ItemCheck(),
 		Zone:             m.session.inbox.Zone,
 		RecallUncertain:  m.session.inbox.RecallUncertain,
 		Vision:           m.session.inbox.Vision(),
 		CompanionWarning: m.session.inbox.LastCompanionWarning(),
 		Hazards:          m.session.inbox.Hazards(), Spells: m.session.inbox.Spells(), Acknowledged: m.session.inbox.Acknowledged(),
 		Search: m.session.inbox.LastSearch(), RecallRisk: m.session.inbox.RecallRisk(), Danger: m.session.inbox.Danger(),
-		FightDoubt: m.session.inbox.FightDoubt(),
-		Unread:     m.unreadLocked(), History: slices.Clone(t.chunks), Start: start, sends: slices.Clone(t.sends), Latest: t.latest,
+		FightDoubt: m.session.inbox.FightDoubt(), Target: m.session.inbox.Target(),
+		Unread: m.unreadLocked(), History: slices.Clone(t.chunks), Start: start, sends: slices.Clone(t.sends), Latest: t.latest,
 	}, t.changed
 }
 
@@ -331,7 +348,7 @@ func (o Output) replay() replies {
 	start := o.Start + 1
 	for i, chunk := range o.History {
 		cursor := o.Start + int64(i) + 1
-		for _, event := range parser.FeedWithCatalog(chunk.Text, chunk.Rules).Events {
+		for _, event := range chunk.Replay(parser) {
 			if event.Kind != state.Prompted {
 				continue
 			}

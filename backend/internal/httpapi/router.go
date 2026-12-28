@@ -77,7 +77,7 @@ func NewRouterWithCatalog(cfg config.Config, logger *slog.Logger, rules *catalog
 		}
 	})
 	manager.Catalog = rules
-	manager.OnAction = stateService.NoteAction
+	manager.OnAction, manager.OnAsk = stateService.NoteAction, stateService.NoteAsk
 	r := &Router{
 		cfg:         cfg,
 		logger:      logger,

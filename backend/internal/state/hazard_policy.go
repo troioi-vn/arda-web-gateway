@@ -18,6 +18,7 @@ const (
 	WatchStorageFull
 	WatchFled
 	WatchLootFull
+	WatchItemBroken
 )
 
 type overflowGroup uint8
@@ -63,6 +64,7 @@ var hazardPolicies = map[string]hazardPolicy{
 	"xp_loss":         {watch: WatchXPLoss, overflow: keepAlert},
 	"storage_full":    {watch: WatchStorageFull, overflow: keepAlert, room: ignoreOccupant},
 	"flee_impossible": {watch: WatchFleeImpossible, overflow: keepAlert, room: ignoreOccupant},
+	"item_broken":     {watch: WatchItemBroken, overflow: keepAlert, wakeUnread: true},
 	"ranged_attack":   {watch: WatchRangedAttack, overflow: keepAlert, room: ignoreOccupant},
 }
 

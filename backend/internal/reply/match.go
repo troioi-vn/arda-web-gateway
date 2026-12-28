@@ -44,6 +44,12 @@ func (o History) MatchAnswer(t *Intent, timeout time.Duration, answers []Answer)
 		if answer.Start > t.Cursor && !answer.Empty && reason == "no_reply_block" {
 			reason = "incompatible_reply"
 		}
+		// Only где prints that heading. An older где has had its turn even if
+		// a row was not understood, or it would claim every later list.
+		if answer.ZoneUnread && open[0] != t && open[0].confirmation == state.ZoneList {
+			open = open[1:]
+			continue
+		}
 		var ok bool
 		open, ok = answer.align(open)
 		if !ok {
@@ -108,7 +114,7 @@ func (o History) candidates(t *Intent, timeout time.Duration) ([]*Intent, []*Int
 	var late []*Intent // Earlier help requests past the usual timeout.
 	for _, s := range o.Sends {
 		sameAction := t.confirmation != state.NoConfirmation && t.confirmation == s.confirmation ||
-			t.recall && s.spell || t.track && s.track && t.SentAt.Sub(s.SentAt) < helpMemory
+			t.recall && s.spell || (t.track && s.track || t.auction && s.auction) && t.SentAt.Sub(s.SentAt) < helpMemory
 		if s.Cursor >= o.Start && (t.SentAt.Sub(s.SentAt) < timeout || sameAction || t.owes(s)) {
 			open = append(open, s)
 		} else if t.help && s.help && s.Cursor >= o.Start && t.SentAt.Sub(s.SentAt) < helpMemory {
@@ -189,6 +195,16 @@ func (answer Answer) align(open []*Intent) ([]*Intent, bool) {
 			open = open[j:]
 		}
 	}
+	// Only a bare аукцион ends in the empty list. Help, looks and attacks before
+	// it were read. With arguments, shortened or unknown, a command holds its
+	// place and does not get this answer either.
+	if answer.NoLots {
+		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.kick && !s.info && !s.look && !s.scan })
+		if j < 0 || answer.Start <= open[j].Cursor || !open[j].auction {
+			return open, false
+		}
+		open = open[j:]
+	}
 	// A bare combat prompt leaves убить open. The kick names itself.
 	if answer.Kick {
 		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack })
@@ -212,8 +228,11 @@ func (answer Answer) align(open []*Intent) ([]*Intent, bool) {
 	}
 	// A trail belongs to выследить alone. A late one must not release a
 	// move, and a room cannot answer выследить, so it goes to the move.
+	// The game answers in order, so a plain look or a scan before выследить was
+	// read, even if a system line in front hid its own answer. An unknown
+	// command can be a shortened выследить and still holds its place.
 	if answer.Trail != "" {
-		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.info })
+		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.info && !s.look && !s.scan })
 		if j > 0 && answer.Start > open[j].Cursor && open[j].track {
 			open = open[j:]
 		}
@@ -226,6 +245,25 @@ func (answer Answer) align(open []*Intent) ([]*Intent, bool) {
 			return open, false
 		}
 		open = open[j:]
+	}
+	// Only экипировка prints the whole list of what we wear. An attack often
+	// leaves its ticket open, and neither it nor a kick, a look or a scan can
+	// print that list. The game answers in order, so they were read. A move, a
+	// spell or an unknown command, a shortened экипировка included, holds its place.
+	if answer.Kit && answer.Confirmation == state.NoConfirmation {
+		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.kick && !s.info && !s.look && !s.scan })
+		if j > 0 && answer.Start > open[j].Cursor && open[j].kit {
+			open = open[j:]
+		}
+	}
+	// Only a look at something shows the place behind a window. The commands
+	// passed here never print it and were read before that look. A move or an
+	// unknown command holds its place.
+	if answer.Window {
+		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.kick && !s.info && !s.look && !s.scan })
+		if j > 0 && answer.Start > open[j].Cursor && open[j].aimedLook {
+			open = open[j:]
+		}
 	}
 	if answer.SearchBegan {
 		j := slices.IndexFunc(open, func(s *Intent) bool { return !s.attack && !s.info })
@@ -285,6 +323,9 @@ func (in *Intent) accepts(answer Answer) bool {
 	// cannot finish a paced observation.
 	if answer.CatalogOnly && (in.Moves() || in.attack || in.stand || in.search || in.dig || in.track || in.kick || in.bury) {
 		return false
+	}
+	if answer.Window && in.neverPeers() {
+		return false // The view proves neither a step nor a look around.
 	}
 	if answer.Effects != in.effects || in.look && in.paced && !answer.RoomShown && !answer.Dark {
 		return false

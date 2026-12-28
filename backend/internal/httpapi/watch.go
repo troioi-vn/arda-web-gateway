@@ -23,6 +23,7 @@ type HazardInput struct {
 	FleeImpossible bool `json:"flee_impossible,omitempty" jsonschema:"The game says there is nowhere to flee. The fight goes on. New lines only."`
 	RangedAttack   bool `json:"ranged_attack,omitempty" jsonschema:"A projectile such as Острый шип flies in from another room, even if it misses. Not reported when the next line shows it hitting somebody else. Does not mean melee. New lines only."`
 	StorageFull    bool `json:"storage_full,omitempty" jsonschema:"Кладовщик carries an item out because the room holds too many. Text names the item, with one event per item. New lines only. Nothing is picked up automatically."`
+	ItemBroken     bool `json:"item_broken,omitempty" jsonschema:"A line says that something froze and burst, or that contents fell at our feet. The text names no owner and no cause. Different lines of one block are separate events, and detail holds only one. An unread one also wakes a cursorless read. Only new lines stop a guarded send. Nothing is picked up automatically."`
 	Fled           bool `json:"fled,omitempty" jsonschema:"The character flees combat, voluntarily or automatically."`
 }
 
@@ -62,6 +63,9 @@ func (in HazardInput) selected() state.HazardSet {
 	}
 	if in.StorageFull {
 		set |= state.WatchStorageFull
+	}
+	if in.ItemBroken {
+		set |= state.WatchItemBroken
 	}
 	if in.Fled {
 		set |= state.WatchFled
@@ -300,7 +304,7 @@ func replay(out gateway.Output, after int64, conditions []condition) (woke *wake
 	start := out.Start + 1
 	for i, chunk := range out.History {
 		cursor := out.Start + int64(i) + 1
-		for _, event := range parser.FeedWithCatalog(chunk.Text, chunk.Rules).Events {
+		for _, event := range chunk.Replay(parser) {
 			before := now
 			now = now.after(event)
 			// Earlier answers matter too. They close the lines sent before a

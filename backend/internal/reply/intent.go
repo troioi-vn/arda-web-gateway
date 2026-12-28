@@ -23,7 +23,12 @@ type Intent struct {
 	topic                                 state.HelpQuery // Hashed, for a help request only.
 	info, stand, direction, look, effects bool
 	eat                                   bool
-	aimedLook                             bool // It can describe darkness somewhere else.
+	auction                               bool   // Without arguments, which could name a lot or a bid.
+	aimedLook                             bool   // It can describe darkness somewhere else.
+	scan                                  bool   // Only the full word, since a shorter one can mean another command.
+	kit                                   bool   // Likewise.
+	report                                bool   // It only prints a list about us or the world.
+	side                                  string // Where an aimed look goes, in the words of the exits line.
 	SentAt                                time.Time
 	Cursor                                int64
 
@@ -75,8 +80,18 @@ func Classify(command string, paced bool) Intent {
 		in.mayRelocate = true
 	}
 	in.eat = verb == "есть" || verb == "съесть" || verb == "eat"
+	in.auction = normalized == "аукцион"
 	in.look = normalized == "смотреть"
 	in.aimedLook = verb == "смотреть" && !in.look
+	switch normalized {
+	case "очки", "счет", "счёт", "инвентарь", "кто", "время", "погода", "умения", "заклинания":
+		in.report = true
+	}
+	if in.aimedLook {
+		in.side = sides[strings.TrimSpace(rest)]
+	}
+	in.scan = normalized == "скан"
+	in.kit = normalized == "экипировка" || normalized == "экипировка все"
 	in.effects = normalized == "эффекты"
 	return in
 }
@@ -85,7 +100,38 @@ func (in *Intent) Navigation() state.NavigationAction {
 	return state.NavigationAction{Where: in.confirmation == state.ZoneList, Recall: in.recall, MayMove: in.Moves() || in.mayRelocate}
 }
 
+var sides = map[string]string{
+	"с": "север", "ю": "юг", "в": "восток", "з": "запад", "n": "север", "s": "юг", "e": "восток", "w": "запад",
+	"north": "север", "south": "юг", "east": "восток", "west": "запад", "u": "вверх", "up": "вверх", "d": "вниз", "down": "вниз",
+	"св": "северо-восток", "сз": "северо-запад", "юв": "юго-восток", "юз": "юго-запад",
+	"север": "север", "юг": "юг", "восток": "восток", "запад": "запад", "вверх": "вверх", "вниз": "вниз",
+	"северо-восток": "северо-восток", "северо-запад": "северо-запад", "юго-восток": "юго-восток", "юго-запад": "юго-запад",
+}
+
+// Ask tells the parser what the answer can be, so that a view through a window
+// cannot pass for our own room. Only the full word смотреть counts as a look.
+func (in *Intent) Ask() state.Ask {
+	switch {
+	case in.blank:
+		return state.Ask{Kind: state.AskBlank}
+	case in.aimedLook:
+		return state.Ask{Kind: state.AskLook, Side: in.side}
+	case in.Moves(), in.mayRelocate:
+		return state.Ask{Kind: state.AskPlace, Moves: true}
+	case in.look:
+		return state.Ask{Kind: state.AskPlace}
+	case in.info, in.confirmation != state.NoConfirmation, in.scan, in.kit, in.effects, in.attack, in.kick, in.eat, in.stand, in.style != "":
+		return state.Ask{Kind: state.AskQuiet}
+	case in.report:
+		return state.Ask{Kind: state.AskQuiet}
+	}
+	return state.Ask{}
+}
+
 func (in *Intent) PlainLook() bool { return in.look }
+
+// Casts reports an attempt at any spell, a recall included.
+func (in *Intent) Casts() bool { return in.spell }
 
 // Paced returns a copy that only specific evidence can close, as in a paced batch.
 func (in Intent) Paced() *Intent { in.paced = true; return &in }
@@ -98,6 +144,13 @@ func (in *Intent) InterruptsSearch() bool { return in.Moves() || in.attack }
 // neverCasts lists the commands that cannot be a spell under another name.
 func (in *Intent) neverCasts() bool {
 	return in.attack || in.kick || in.direction || in.climb || in.mayRelocate || in.look || in.stand || in.effects
+}
+
+// neverPeers lists the commands that cannot show what is behind a window. An
+// unknown one can be another word for смотреть.
+func (in *Intent) neverPeers() bool {
+	return in.neverCasts() || in.blank || in.spell || in.info || in.search || in.dig || in.track || in.bury ||
+		in.eat || in.scan || in.kit || in.style != "" || in.confirmation != state.NoConfirmation
 }
 
 func (in *Intent) SearchAction() string {
@@ -130,6 +183,9 @@ func (t *Intent) Followable() bool {
 // outcomes of its own.
 const SpellRefused = "spell_failed"
 
+// WindowSeen is the outcome of a look that showed a place behind a window.
+const WindowSeen = "window_view"
+
 // Outcome describes only evidence from an answer already assigned by
 // AnswerIndex. Even a freshly described room does not prove the destination.
 func (t *Intent) Outcome(a Answer) string {
@@ -158,6 +214,8 @@ func (t *Intent) Outcome(a Answer) string {
 		return "climb_failed"
 	case (t.look || t.direction || t.climb) && a.RoomShown:
 		return "room_shown"
+	case t.aimedLook && a.Window:
+		return WindowSeen
 	case t.look && a.Dark:
 		return "dark"
 	case t.track:

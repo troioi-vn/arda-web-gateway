@@ -55,7 +55,11 @@ func testWriterGuard(t *testing.T, tc testgame.HazardCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := charmap.Windows1251.NewEncoder().String(tc.Text + "\n")
+	text := tc.Text + "\n"
+	if tc.Text == testgame.ItemBurst {
+		text += "<1/1зд 1/1ма 1/1дв 1оп> " // The line counts once its prompt has come.
+	}
+	line, err := charmap.Windows1251.NewEncoder().String(text)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,15 +192,49 @@ func TestEvents(t *testing.T) {
 
 func TestExitNames(t *testing.T) {
 	for line, want := range map[string][]Exit{
+		"Выходы: <восток> запад.":                 {{"запад", false}},
 		"Выходы: север запад куда-то.":            {{"север", false}, {"запад", false}, {"куда-то", false}},
 		"Выходы: [куда-то].":                      {{"куда-то", true}},
 		"Выходы: юго-запад [северо-восток] вниз.": {{"юго-запад", false}, {"северо-восток", true}, {"вниз", false}},
-		// Nobody has documented the angle brackets, so they make no claim.
-		"Выходы: <восток> запад.": {{"восток", false}, {"запад", false}},
 	} {
-		if got := parseExits(line); !slices.Equal(got, want) {
+		if got, _ := parseExits(line); !slices.Equal(got, want) {
 			t.Errorf("%s: %+v", line, got)
 		}
+	}
+}
+
+func TestWindowsAreNotExits(t *testing.T) {
+	for line, want := range map[string]struct{ exits, windows string }{
+		"Выходы: север восток <юг> <запад>.":                {"север восток", "юг запад"},
+		"Выходы: <север> юг запад.":                         {"юг запад", "север"},
+		"Выходы: <вверх>.":                                  {"", "вверх"},
+		"Выходы: [север] <юго-восток> <северо-запад> вниз.": {"север* вниз", "юго-восток северо-запад"},
+		"Выходы: [<юг>] <[запад]> восток.":                  {"восток", "юг запад"},
+		"Выходы: <юг запад> восток [север вниз].":           {"восток север* вниз", "юг запад"},
+		"Выходы: нет.":                                      {"", ""},
+	} {
+		exits, windows := parseExits(line)
+		var names []string
+		for _, e := range exits {
+			if e.Closed {
+				e.Direction += "*"
+			}
+			names = append(names, e.Direction)
+		}
+		if exits == nil || strings.Join(names, " ") != want.exits || strings.Join(windows, " ") != want.windows {
+			t.Errorf("%s: %v %v", line, exits, windows)
+		}
+	}
+	p := NewParser()
+	p.Feed("Скала.\nВыходы: север <юг>.\n<50/126зд 100/100ма 9/140дв 100оп> ")
+	c := p.room.clone()
+	c.Windows[0] = "изменено"
+	if p.room.Windows[0] != "юг" {
+		t.Error("a reader shares the parser's windows")
+	}
+	p.Feed("Двор.\nВыходы: юг.\n<50/126зд 100/100ма 9/140дв 100оп> ")
+	if p.room.Windows != nil {
+		t.Error("windows followed us")
 	}
 }
 

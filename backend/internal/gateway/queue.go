@@ -31,6 +31,7 @@ type Ticket struct {
 	// needs no lock.
 	sent    bool
 	refusal string
+	detail  string // The game line behind the refusal, if one is known.
 	intent  reply.Intent
 }
 
@@ -42,7 +43,7 @@ func (t *Ticket) Left() <-chan struct{} { return t.left }
 func (t *Ticket) Sent() bool { return t.sent }
 
 // Refusal says why the fight guard vetoed the line. Call it after Left closes.
-func (t *Ticket) Refusal() string { return t.refusal }
+func (t *Ticket) Refusal() (reason, detail string) { return t.refusal, t.detail }
 
 // Dispatch identifies the handoff to the writer, not delivery by the game.
 // Like Sent, it is safe to read after Left closes.

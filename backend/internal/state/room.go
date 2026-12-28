@@ -42,6 +42,7 @@ type RoomLine struct {
 type Room struct {
 	Title       string     `json:"title,omitempty"`
 	Exits       []Exit     `json:"exits"`
+	Windows     []string   `json:"windows,omitempty" jsonschema:"Directions shown in angle brackets. One can look through a window but not walk through it. Never listed in exits."`
 	Contents    []RoomLine `json:"contents" jsonschema:"Lines after the exits, grouped by count. May include events. A confirmed death or departure can reduce one count. Check stale before relying on it."`
 	SeenAt      string     `json:"seen_at"`
 	Partial     bool       `json:"partial" jsonschema:"True until the prompt that ends the description arrives."`
@@ -65,7 +66,7 @@ const maxRoomChanges = 10
 
 var (
 	// The hyphen covers "куда-то" and diagonals such as "северо-восток".
-	exitRegex  = regexp.MustCompile(`\[?\p{L}+(?:-\p{L}+)*\]?`)
+	exitRegex  = regexp.MustCompile(`[\[<]*\p{L}+(?:-\p{L}+)*[\]>]*`)
 	countRegex = regexp.MustCompile(`^(.*\S)\s+\((\d{1,4})\)$`)
 	// Lines that outdate a room: creatures that walk, fly, swim or flee, and
 	// doors that someone opens or closes.
@@ -108,17 +109,24 @@ var positionLines = []struct{ prefix, position string }{
 	{"невозможно, вас сильно оглушило", PositionUnconscious},
 }
 
-func parseExits(line string) []Exit {
+// parseExits also returns the windows, <юг> in the game's own list. A door in
+// square brackets stays an exit. An angle bracket without its pair still marks
+// a window, since a doubtful way must not pass for an exit.
+func parseExits(line string) (exits []Exit, windows []string) {
 	_, list, _ := strings.Cut(line, ":")
-	exits := []Exit{} // An empty list is [] in JSON, a nil slice would be null.
+	exits = []Exit{} // An empty list is [] in JSON, a nil slice would be null.
 	for _, token := range exitRegex.FindAllString(list, -1) {
-		name := strings.Trim(token, "[]")
+		name := strings.Trim(token, "[]<>")
 		if strings.EqualFold(name, "нет") || strings.EqualFold(name, "none") {
+			continue
+		}
+		if strings.ContainsAny(token, "<>") {
+			windows = append(windows, name)
 			continue
 		}
 		exits = append(exits, Exit{Direction: name, Closed: strings.HasPrefix(token, "[")})
 	}
-	return exits
+	return exits, windows
 }
 
 func (r *Room) add(line string, st style, allowTarget bool) {
@@ -192,7 +200,8 @@ func (r *Room) clone() *Room {
 		return nil
 	}
 	c := *r
-	c.Exits, c.Contents, c.Changes = slices.Clone(r.Exits), slices.Clone(r.Contents), slices.Clone(r.Changes)
+	c.Exits, c.Windows = slices.Clone(r.Exits), slices.Clone(r.Windows)
+	c.Contents, c.Changes = slices.Clone(r.Contents), slices.Clone(r.Changes)
 	if c.Stale || c.Partial || c.Title == "" {
 		c.ClearQuestTargets()
 	}
@@ -207,6 +216,11 @@ func (p *Parser) scanBlock(block styled, delta *Delta) {
 			end = start + i
 		}
 		p.scanLine(block.slice(start, end), delta)
+		if p.viewLine || p.viewComing() {
+			p.sawView = true
+		} else {
+			p.ownText.WriteString(block.text[start:end] + "\n")
+		}
 		start = end + 1
 	}
 }
@@ -227,19 +241,34 @@ func (p *Parser) applyRoom(f lineFacts, raw styled, delta *Delta, public, allowT
 	if p.room != nil && questReplaced.MatchString(lower) && p.room.hasQuestTarget() {
 		p.room.invalidate("quest_changed")
 	}
-	st, uniform := raw.dominant()
+	st, _ := raw.dominant()
 	change := changeReason(line)
 	// "(Серая Аура)Ель закрывает проход своими ветвями." stands in the room
 	// and closes no door. Nobody who acts is shown with an aura.
-	if change == "open_close" && (occupantTags.FindString(line) != "" || p.room != nil && p.room.Partial && barrierLine.MatchString(lower)) {
+	if change == "open_close" && (occupantTags.FindString(line) != "" || (p.room != nil && p.room.Partial || p.block.window.remote()) && barrierLine.MatchString(lower)) {
 		change = ""
 	}
 	if change == "departure" && allowTarget && p.room.fixture(lower) {
 		change = "" // An ordinary line of the list. It clears no earlier doubt.
 	}
+	if p.block.window.remote() && f.zone == "" && !strings.HasPrefix(lower, "вы убегаете из битвы") && !strings.HasPrefix(lower, "вы убежали из битвы") {
+		p.applyView(f, raw, change, public, afterBlank)
+		return
+	}
 	switch {
 	case strings.HasPrefix(lower, "выходы:"), strings.HasPrefix(lower, "exits:"):
+		p.block.described, p.block.whose = true, p.whose(public)
+		switch p.block.whose {
+		case behindWindow:
+			p.openView()
+			return
+		case doubtfulPlace:
+			p.losePlace(delta)
+			return
+		}
+		p.evidence.placed = public && p.publicTitle && p.roomTitle != ""
 		if public {
+			p.inbox.describedItems(p.roomTitle)
 			if p.publicTitle {
 				p.inbox.observeRoom(p.roomTitle)
 			} else {
@@ -256,12 +285,16 @@ func (p *Parser) applyRoom(f lineFacts, raw styled, delta *Delta, public, allowT
 		p.death = deathEvidence{}
 		p.block.attackTarget = ""
 		now := p.now()
-		p.room = &Room{Title: p.roomTitle, Exits: parseExits(line), Contents: []RoomLine{},
+		exits, windows := parseExits(line)
+		p.room = &Room{Title: p.roomTitle, Exits: exits, Windows: windows, Contents: []RoomLine{},
 			SeenAt: now.UTC().Format(time.RFC3339Nano), Partial: true, adjustUntil: now.Add(adjustmentWindow)}
 		p.roomTitle, p.publicTitle = "", false
 	case strings.HasPrefix(lower, "нажмите [") || strings.HasPrefix(line, "*:"):
 		p.roomTitle, p.publicTitle = "", false
 	case isDark(lower):
+		// Our own light may have gone out, so even a look through a window
+		// makes the place unknown here.
+		p.evidence.placed = false
 		// The game gives no title or exits in darkness. Forget the old
 		// description and the persistent fallback in the same update.
 		p.room, p.roomTitle, p.publicTitle, p.death = nil, "", false, deathEvidence{}
@@ -275,6 +308,7 @@ func (p *Parser) applyRoom(f lineFacts, raw styled, delta *Delta, public, allowT
 		}
 	case strings.HasPrefix(lower, "вы убегаете из битвы"), strings.HasPrefix(lower, "вы убежали из битвы"):
 		// The next room starts here, so nothing above can be its title.
+		p.leaveWindow()
 		p.roomTitle, p.publicTitle = "", false
 		p.position = PositionStanding
 		if p.room != nil {
@@ -297,11 +331,20 @@ func (p *Parser) applyRoom(f lineFacts, raw styled, delta *Delta, public, allowT
 			}
 			p.room.add(line, st, allowTarget)
 		}
-		title := roomCounter.ReplaceAllString(line, "")
-		if uniform && st == titleStyle {
-			p.roomTitle, p.publicTitle = title, public
-		} else if (!partial || afterBlank) && p.roomTitle == "" && isLikelyLocation(title) {
-			p.roomTitle, p.publicTitle = title, public
+		if w := &p.block.window; p.block.gap && afterBlank && w.below == "" && isLikelyLocation(line) {
+			w.below = line
 		}
+		p.noteTitle(line, raw, public, !partial || afterBlank)
+	}
+}
+
+// noteTitle remembers a possible title. A coloured one wins, a plain one must come first.
+func (p *Parser) noteTitle(line string, raw styled, public, plain bool) {
+	title := roomCounter.ReplaceAllString(line, "")
+	st, uniform := raw.dominant()
+	vivid := uniform && st == titleStyle
+	p.block.window.vivid = p.block.window.vivid || vivid
+	if vivid || plain && p.roomTitle == "" && isLikelyLocation(title) {
+		p.roomTitle, p.publicTitle = title, public
 	}
 }

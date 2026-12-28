@@ -194,8 +194,17 @@ func TestHPBelowPrivatePrefix(t *testing.T) {
 
 func TestHPBelowWhenPromptScrolledAway(t *testing.T) {
 	a := newAgent(t)
-	a.settle(combatReading(129, 0))
-	a.settle(strings.Repeat("test output\n", 3100))
+	cursor := a.settle(combatReading(129, 0))
+	// A pause in a loaded machine is not the end of the output, so wait for the marker.
+	a.push(strings.Repeat("test output\n", 3100) + "end of output\n")
+	seen := ""
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(seen, "end of output"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the pushed output never arrived whole")
+		}
+		part := a.call("read", args{"after": cursor, "wait_ms": 1000, "quiet_ms": 40})
+		seen, cursor = seen+part.Text, part.Cursor
+	}
 	r := a.call("read", args{"until": args{"hp_below": 150}, "wait_ms": 500})
 	a.wantWake(r, true, "hp_below")
 	if r.Wake.LowHP == nil || *r.Wake.LowHP != 129 || r.Wake.Detail != "" || r.State.Prompt.MACurrent != 0 {

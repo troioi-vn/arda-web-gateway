@@ -63,6 +63,33 @@ func TestSearchDone(t *testing.T) {
 	}
 }
 
+// The stop line opens the answer to the step. Both have to arrive.
+func TestSearchStoppedByStep(t *testing.T) {
+	a := newAgent(t)
+	a.settle(room("ПолЯна.") + quiet)
+	done, stop := args{"search_done": true}, args{"fight_starts": true, "move_blocked": true}
+	a.upstream.SetResponse("искать", began)
+	after := act(a, 1000, stop, "искать").Search.After
+	a.upstream.SetResponse("восток", "Вы прекратили искать.\n"+room("За сараем.")+quiet)
+	r := act(a, 1000, stop, "восток")
+	if !r.Batch.Completed || r.Batch.ReplyOutcome != "room_shown" || r.State.Location != "За сараем." || r.State.Room.Title != "За сараем." {
+		t.Fatalf("%+v %+v", r.Batch, r.State)
+	}
+	end := a.settle("\nВы нашли бронзовый рог!\n" + quiet) // Not of this search.
+	for _, in := range []args{{"after": after, "until": done}, {"until": done}} {
+		r = a.call("read", in)
+		if r.Wake == nil || !slices.Equal(r.Wake.Reasons, []string{"search_done"}) || r.Wake.Detail != "Вы прекратили искать." || r.Search.Status != "interrupted" {
+			t.Fatalf("%+v %+v", r.Wake, r.Search)
+		}
+	}
+	if r = a.call("read", args{"after": end, "wait_ms": 100, "until": done}); r.Wake != nil {
+		t.Fatal(r.Wake)
+	}
+	if got := a.sent(); !slices.Equal(got, []string{"искать", "восток"}) {
+		t.Fatal(got)
+	}
+}
+
 func TestXPLossAndRecallAdvice(t *testing.T) {
 	a := newAgent(t)
 	a.settle(room("Поляна.") + "<147/271зд 77/380ма 200/259дв 1069854оп Снага:ранен> ")
@@ -80,10 +107,10 @@ func TestXPLossAndRecallAdvice(t *testing.T) {
 	if r.Wake == nil || slices.Contains(r.Wake.Reasons, "xp_loss") || !slices.Contains(r.Wake.Reasons, "fled") || r.RecallRisk == nil || r.RecallRisk.Phase != "after_flight" {
 		t.Fatalf("%+v %+v", r.Wake, r.RecallRisk)
 	}
-	// Losing XP blind proves no travel: the recall stays unanswered.
-	a.upstream.SetResponse("колд возврат", "Вы потеряли 164320 опыта!\nВаши глаза ничего не видят!\n"+quiet)
+	// Losing XP blind proves no travel, but nothing more will come.
+	a.upstream.SetResponse("колд возврат", "Вы потерЯли 164320 опыта!\nВаши глаза ничего не видЯт!\n"+quiet)
 	r = a.call("send", args{"session_id": a.id, "commands": []string{"колд возврат", "скан"}, "stop_on": args{"xp_loss": true}, "wait_ms": 1500})
-	if !slices.Equal(r.Batch.Reasons, []string{"xp_loss"}) || !r.Batch.ReplyPending || r.Batch.ReplyOutcome != "" || len(r.Batch.Dropped) != 1 || !r.State.Room.Stale {
+	if !slices.Equal(r.Batch.Reasons, []string{"xp_loss"}) || r.Batch.ReplyPending || r.Batch.ReplyOutcome != "recall_unconfirmed" || len(r.Batch.Dropped) != 1 || !r.State.Room.Stale {
 		t.Fatalf("%+v", r.Batch)
 	}
 	losses := 0

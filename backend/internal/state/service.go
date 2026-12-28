@@ -65,6 +65,15 @@ func (s *Service) NoteAction(sessionID string, moving bool, target string) Actio
 	return boundary
 }
 
+// NoteAsk follows NoteAction for every public line, in the order of the writer.
+func (s *Service) NoteAsk(sessionID string, ask Ask) {
+	s.ingestMu.Lock()
+	defer s.ingestMu.Unlock()
+	if sessionID == s.sessionID && s.parser != nil {
+		s.parser.noteAsk(ask)
+	}
+}
+
 func (s *Service) Ingest(sessionID, text string, inbox *Inbox) error {
 	return s.IngestWithCatalog(sessionID, text, inbox, nil)
 }
@@ -82,15 +91,20 @@ func (s *Service) IngestWithCatalog(sessionID, text string, inbox *Inbox, rules 
 		s.parser.block.attackTarget = ""
 	}
 	s.parser.inbox = inbox
+	s.parser.remotes = nil
 	delta := s.parser.FeedWithCatalog(text, rules)
 	s.parser.inbox = nil
 	if inbox != nil {
 		inbox.unfinished = s.parser.InBlock()
+		inbox.Remotes = s.parser.remotes
+		for i, last := 0, prompted(delta.Events)-1; i < len(inbox.Remotes); i++ {
+			inbox.Remotes[i].FromEnd = last - inbox.Remotes[i].FromEnd
+		}
 	}
 	if inbox == nil {
 		// A private chunk must not leave a target hint for later public reads.
 		// It can also hide a dismount or a recovery, or show one that must stay hidden.
-		s.parser.mount, s.parser.stun = mount{}, stun{}
+		s.parser.mount, s.parser.stun, s.parser.view, s.parser.evidence = mount{}, stun{}, nil, placeEvidence{}
 		s.parser.room.ClearQuestTargets()
 		s.parser.skipAlert = s.parser.pending.text != ""
 	} else {
@@ -127,6 +141,7 @@ func (s *Service) Snapshot() (Snapshot, bool, error) {
 func (s *Snapshot) ForgetCondition() {
 	s.Riding, s.RidingSeenAt = nil, ""
 	s.Stunned, s.StunnedSeenAt = nil, ""
+	s.WindowView = nil
 }
 
 type memoryStore struct {

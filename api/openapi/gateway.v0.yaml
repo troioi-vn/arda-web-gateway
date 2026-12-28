@@ -352,6 +352,8 @@ components:
           $ref: "#/components/schemas/FightPayload"
         room:
           $ref: "#/components/schemas/RoomPayload"
+        window_view:
+          $ref: "#/components/schemas/WindowViewPayload"
       example:
         location: Таверна "Гарцующий пони"
         prompt:
@@ -375,6 +377,7 @@ components:
               closed: false
             - direction: запад
               closed: true
+          windows: [юг]
           contents:
             - text: Молодой волчонок скалит на вас свои клыки.
               count: 2
@@ -394,6 +397,17 @@ components:
         condition:
           type: string
           description: Raw game wording, which can mix Latin and Cyrillic letters.
+    WindowViewPayload:
+      type: object
+      description: The last description in the text is a view through a window, and room is still our own place as last seen. Absent after the next answer, a move, private input or a disconnect.
+      required: [seen_at]
+      properties:
+        title:
+          type: string
+          description: Title of the place seen through the window, not of the current room. Absent when the view had no titled description.
+        seen_at:
+          type: string
+          format: date-time
     RoomPayload:
       type: object
       description: Dated snapshot of the last room description. Contents are advisory.
@@ -411,6 +425,11 @@ components:
                 type: string
               closed:
                 type: boolean
+        windows:
+          type: array
+          description: Directions shown in angle brackets. One can look through a window but not walk through it. Never listed in exits. Absent when the room shows none.
+          items:
+            type: string
         contents:
           type: array
           description: Counted lines after the exits, excluding recognized speech and halo effects. A confirmed death or departure can reduce one count. Check stale.

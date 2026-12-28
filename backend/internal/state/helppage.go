@@ -77,14 +77,37 @@ func (b *blockStart) page() *HelpPage {
 }
 
 // HelpQuery holds hashed word beginnings, never the words the player typed.
-type HelpQuery []helpStem
+type HelpQuery []helpTerm
+
+// helpTerm lists the ways the page may print one word of the topic.
+type helpTerm []helpStem
 
 type helpStem struct {
-	runes int
-	hash  uint64
+	runes   int
+	hash    uint64
+	endings []string // Case endings of a short noun. Nil asks for a plain prefix.
+}
+
+// A short word is kept whole, so "еда" would miss "Еду". Dropping its last
+// letters would let "ед" find "едкий" and "единый". These are the endings of a
+// noun in -а or -я, and the word on the page must consist of the stem and one of them.
+var shortNoun = map[rune][]string{
+	'а': {"ы", "и", "е", "у", "ой", "ою", "ей", "ею"},
+	'я': {"и", "е", "ю", "ей", "ею"},
+}
+
+func (s helpStem) matches(word []rune) bool {
+	if len(word) < s.runes || s.endings != nil && !slices.Contains(s.endings, string(word[s.runes:])) {
+		return false
+	}
+	return maphash.String(helpSeed, string(word[:s.runes])) == s.hash
 }
 
 var helpSeed = maphash.MakeSeed()
+
+func newHelpStem(runes []rune, endings []string) helpStem {
+	return helpStem{len(runes), maphash.String(helpSeed, string(runes)), endings}
+}
 
 func helpWords(text string) []string {
 	return strings.FieldsFunc(strings.ReplaceAll(strings.ToLower(text), "ё", "е"), func(r rune) bool { return !unicode.IsLetter(r) })
@@ -92,14 +115,23 @@ func helpWords(text string) []string {
 
 // NewHelpQuery drops the last two letters of a longer word, so "позиция"
 // finds "позиции". Abbreviations work too, since the game accepts them.
+// A noun of three or four letters may also change its case ending.
 func NewHelpQuery(topic string) HelpQuery {
 	var query HelpQuery
 	for _, word := range helpWords(topic) {
 		runes := []rune(word)
-		if len(runes) > 4 {
-			runes = runes[:max(4, len(runes)-2)]
+		last := len(runes) - 1
+		var endings []string
+		if last == 2 || last == 3 {
+			endings = shortNoun[runes[last]]
+		} else if last > 3 {
+			runes = runes[:max(4, last-1)]
 		}
-		query = append(query, helpStem{len(runes), maphash.String(helpSeed, string(runes))})
+		term := helpTerm{newHelpStem(runes, nil)}
+		if endings != nil {
+			term = append(term, newHelpStem(runes[:last], endings))
+		}
+		query = append(query, term)
 	}
 	return query
 }
@@ -110,8 +142,8 @@ func (query HelpQuery) in(lines []string) bool {
 	for _, line := range lines {
 		for _, word := range helpWords(line) {
 			runes := []rune(word)
-			for i, stem := range query {
-				if !found[i] && len(runes) >= stem.runes && maphash.String(helpSeed, string(runes[:stem.runes])) == stem.hash {
+			for i, term := range query {
+				if !found[i] && slices.ContainsFunc(term, func(s helpStem) bool { return s.matches(runes) }) {
 					found[i] = true
 					missing--
 				}

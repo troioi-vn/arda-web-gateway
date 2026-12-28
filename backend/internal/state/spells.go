@@ -57,6 +57,7 @@ func (q *Inbox) ForgetHidden() {
 	q.vision = ""
 	q.ForgetSpells()
 	q.search, q.health = nil, health{}
+	q.target.forget()
 	if q.combat.phase == phaseFighting || q.combat.phase == phaseVictory {
 		q.setCombat(phaseUnclear)
 	}
